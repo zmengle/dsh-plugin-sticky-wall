@@ -508,6 +508,11 @@ export function apply(ctx, config) {
     vaultSalt = ''
     vaultKdf = null
     vaultPassphrase = ''
+    if (storage.getConfig().sync.enabled === true) {
+      // 同步只接受密文：关掉加密就顺手关同步，避免下一轮自动同步报错
+      storage.patchConfig({ sync: { enabled: false } })
+      scheduleSync()
+    }
     if (storage.getConfig().rememberPassphrase === true) await forgetPassphrase()
     return {}
   }
