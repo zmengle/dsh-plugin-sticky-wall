@@ -22,7 +22,8 @@ const root = join(here, '.tmp', runId)
 process.env.DSH_HOME = join(root, 'home')
 mkdirSync(process.env.DSH_HOME, { recursive: true })
 
-const { createStorage } = await import('../lib/storage.js')
+const { createStorage, derivePaths } = await import('../lib/storage.js')
+const { encryptVault, decryptVault, newSalt } = await import('../lib/crypto.js')
 const plugin = await import('../index.js')
 
 let passed = 0
@@ -146,7 +147,7 @@ await test('配置里的 deviceId 会生成并持久化', async () => {
 
 console.log('http')
 
-function makeContext() {
+function makeContext(credentials) {
   const routes = []
   const tools = []
   const ctx = {
@@ -155,8 +156,19 @@ function makeContext() {
     inject: (deps, callback) => {
       if (Array.isArray(deps) && deps.includes('tools')) callback({ tools: { register: (tool) => { tools.push(tool) } } })
     },
+    get: (key) => (key === 'credentials' && credentials !== undefined ? credentials : undefined),
   }
   return { ctx, routes, tools }
+}
+
+function makeCredentials() {
+  const map = new Map()
+  return {
+    map,
+    async set(key, value) { map.set(key, value) },
+    async unset(key) { map.delete(key) },
+    async resolve(key) { return map.has(key) ? { value: map.get(key) } : undefined },
+  }
 }
 
 function makeRequest(method, url, body, headers = {}) {
@@ -185,12 +197,12 @@ async function call(routes, method, path, body) {
 }
 
 /** 起一个独立插件实例（独立 storePath），返回路由和工具。 */
-async function boot(label) {
+async function boot(label, credentials) {
   const dir = freshDir(label)
   const storePath = join(dir, 'sticky-wall.json')
-  const { ctx, routes, tools } = makeContext()
+  const { ctx, routes, tools } = makeContext(credentials)
   plugin.apply(ctx, { storePath })
-  await new Promise((resolve) => setTimeout(resolve, 60))
+  await new Promise((resolve) => setTimeout(resolve, 80))
   return { dir, storePath, routes, tools }
 }
 
@@ -265,6 +277,149 @@ await test('遇到加密文件：快照报 locked，写入 423，工具拒绝，
 
   await assert.rejects(() => tools[0].execute({}), /解锁/)
   assert.equal(readFileSync(storePath, 'utf8'), before, '密文文件必须原样保留')
+})
+
+// ---------------------------------------------------------------------------
+// crypto
+// ---------------------------------------------------------------------------
+
+console.log('crypto')
+
+await test('AES-GCM 信封往返；密文里不出现明文', () => {
+  const passphrase = 'a sufficiently long pass'
+  const envelope = encryptVault({
+    notes: [{ id: 'n-1', text: '绝密内容' }],
+    deviceId: 'dev-1234abcd',
+    passphrase,
+    salt: newSalt(),
+  })
+  assert.equal(envelope.encrypted, true)
+  assert.equal(envelope.crypto.alg, 'aes-256-gcm')
+  assert.ok(!JSON.stringify(envelope).includes('绝密'), '信封里不能有明文')
+  const decoded = decryptVault(envelope, passphrase)
+  assert.equal(decoded.notes[0].text, '绝密内容')
+  assert.equal(decoded.deviceId, 'dev-1234abcd')
+})
+
+await test('错误口令 / 篡改 payload 都抛 E_BAD_PASSPHRASE，不会解出半截', () => {
+  const envelope = encryptVault({ notes: [{ id: 'n-1', text: 'x' }], deviceId: 'dev-1234abcd', passphrase: 'right-pass-123', salt: newSalt() })
+  assert.throws(() => decryptVault(envelope, 'wrong-pass-123'), (error) => error.code === 'E_BAD_PASSPHRASE')
+  const tampered = JSON.parse(JSON.stringify(envelope))
+  tampered.payload = Buffer.from('tampered').toString('base64')
+  assert.throws(() => decryptVault(tampered, 'right-pass-123'), (error) => error.code === 'E_BAD_PASSPHRASE')
+})
+
+// ---------------------------------------------------------------------------
+// 加密端点
+// ---------------------------------------------------------------------------
+
+console.log('encryption')
+
+const PASS = 'correct horse battery'
+
+await test('启用加密：写 vault、删明文、切 active，vault 里没有明文', async () => {
+  const { storePath, routes } = await boot('encrypt-enable')
+  const before = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  const count = before.json.notes.length
+
+  const enabled = await call(routes, 'POST', '/api/dsh-sticky-wall/security/enable', {
+    passphrase: PASS,
+    keepPlain: false,
+    remember: false,
+  })
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.json))
+  const paths = derivePaths(storePath)
+  assert.equal(existsSync(paths.plain), false, '默认应删除明文')
+  assert.equal(existsSync(paths.vault), true)
+  const raw = readFileSync(paths.vault, 'utf8')
+  const envelope = JSON.parse(raw)
+  assert.equal(envelope.encrypted, true)
+  assert.ok(!raw.includes('欢迎'), '密文里不能出现便签正文')
+  const snapshot = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  assert.equal(snapshot.json.store.encrypted, true)
+  assert.equal(snapshot.json.store.mode, 'vault')
+  assert.equal(snapshot.json.notes.length, count)
+})
+
+await test('锁定后写入 423；错误口令 401；正确口令恢复数据', async () => {
+  const { routes } = await boot('encrypt-lock')
+  const before = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  await call(routes, 'POST', '/api/dsh-sticky-wall/security/enable', { passphrase: PASS })
+  const locked = await call(routes, 'POST', '/api/dsh-sticky-wall/lock', {})
+  assert.equal(locked.status, 200)
+  assert.equal(locked.json.store.locked, true)
+  assert.equal(locked.json.notes.length, 0)
+
+  const denied = await call(routes, 'POST', '/api/dsh-sticky-wall/upsert', { notes: [{ text: '不该写' }] })
+  assert.equal(denied.status, 423)
+
+  const wrong = await call(routes, 'POST', '/api/dsh-sticky-wall/unlock', { passphrase: 'nope-nope-nope' })
+  assert.equal(wrong.status, 401)
+
+  const unlocked = await call(routes, 'POST', '/api/dsh-sticky-wall/unlock', { passphrase: PASS })
+  assert.equal(unlocked.status, 200)
+  assert.equal(unlocked.json.store.locked, false)
+  assert.equal(unlocked.json.notes.length, before.json.notes.length)
+})
+
+await test('关闭加密：写回明文、保留 vault，然后可单独删 vault', async () => {
+  const { storePath, routes } = await boot('encrypt-disable')
+  await call(routes, 'POST', '/api/dsh-sticky-wall/security/enable', { passphrase: PASS, keepPlain: false })
+  const disabled = await call(routes, 'POST', '/api/dsh-sticky-wall/security/disable', {})
+  assert.equal(disabled.status, 200, JSON.stringify(disabled.json))
+  const paths = derivePaths(storePath)
+  assert.equal(existsSync(paths.plain), true)
+  assert.equal(existsSync(paths.vault), true)
+  assert.equal(disabled.json.store.mode, 'plain')
+
+  const removed = await call(routes, 'POST', '/api/dsh-sticky-wall/security/remove-vault', { confirm: true })
+  assert.equal(removed.status, 200)
+  assert.equal(existsSync(paths.vault), false)
+})
+
+await test('加密导出 / 加密导入；错误口令 401', async () => {
+  const source = await boot('encrypt-export-src')
+  const count = (await call(source.routes, 'GET', '/api/dsh-sticky-wall/snapshot')).json.notes.length
+  const exported = await call(source.routes, 'POST', '/api/dsh-sticky-wall/export/encrypted', { passphrase: 'export-pass-123' })
+  assert.equal(exported.status, 200)
+  assert.equal(exported.json.envelope.encrypted, true)
+
+  const target = await boot('encrypt-import-dst')
+  const wrong = await call(target.routes, 'POST', '/api/dsh-sticky-wall/import', {
+    mode: 'merge',
+    envelope: exported.json.envelope,
+    passphrase: 'wrong-pass-123',
+  })
+  assert.equal(wrong.status, 401)
+
+  const imported = await call(target.routes, 'POST', '/api/dsh-sticky-wall/import', {
+    mode: 'merge',
+    envelope: exported.json.envelope,
+    passphrase: 'export-pass-123',
+  })
+  assert.equal(imported.status, 200)
+  assert.equal(imported.json.added, count)
+})
+
+await test('记住口令：重启后自动解锁', async () => {
+  const credentials = makeCredentials()
+  const first = await boot('remember', credentials)
+  const count = (await call(first.routes, 'GET', '/api/dsh-sticky-wall/snapshot')).json.notes.length
+  const enabled = await call(first.routes, 'POST', '/api/dsh-sticky-wall/security/enable', {
+    passphrase: PASS,
+    keepPlain: false,
+    remember: true,
+  })
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.json))
+  assert.equal(credentials.map.get('DSH_STICKY_WALL_PASSPHRASE'), PASS)
+
+  // 模拟重启：同一个 storePath + 同一个凭据服务，重新 apply
+  const { ctx, routes } = makeContext(credentials)
+  plugin.apply(ctx, { storePath: first.storePath })
+  await new Promise((resolve) => setTimeout(resolve, 400))
+  const snapshot = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  assert.equal(snapshot.json.store.locked, false)
+  assert.equal(snapshot.json.notes.length, count)
 })
 
 // ---------------------------------------------------------------------------

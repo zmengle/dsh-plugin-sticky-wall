@@ -321,6 +321,30 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-lockedTitle{font-size:14.5px;font-weight:650}
 .sw-lockedDesc,.sw-lockedHint{font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary)}
 .sw-lockedPath{font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:11px;line-height:1.6;word-break:break-all;color:var(--dsw-alias-label-primary)}
+.sw-input{width:100%;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;letter-spacing:.01em}
+.sw-input:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-color:transparent}
+.sw-check{display:flex;align-items:flex-start;gap:7px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.sw-check input{margin:2px 0 0;flex:none;accent-color:var(--dsw-alias-brand-primary)}
+.sw-lockedCard .sw-input{margin-top:2px}
+.sw-sec{display:flex;flex-direction:column;gap:9px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1)}
+.sw-secHead{display:flex;align-items:center;gap:8px}
+.sw-secTitle{font-size:12px;font-weight:650;letter-spacing:.02em}
+.sw-secBadge{font-size:10.5px;line-height:1;padding:4px 7px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}
+.sw-secBadge[data-encrypted="true"]{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}
+.sw-secRow{display:flex;gap:8px;flex-wrap:wrap}
+.sw-secFile{flex:1 1 128px;display:flex;align-items:center;gap:6px;padding:6px 9px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);min-width:0}
+.sw-secFile[data-active="true"]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary)}
+.sw-secMuted{margin-left:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-secTag{flex:none;font-size:10px;padding:2px 5px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent);color:var(--dsw-alias-brand-primary)}
+.sw-secBody{display:flex;flex-direction:column;gap:9px}
+.sw-secActions{display:flex;gap:8px;flex-wrap:wrap}
+.sw-secActions .sw-btn{height:27px;padding:0 11px;font-size:11.5px}
+.sw-secForm{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border-radius:9px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base)}
+.sw-secFormLabel{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
+.sw-secFormRow{display:flex;gap:7px}
+.sw-secFormRow .sw-input{flex:1 1 auto}
+.sw-secError{font-size:11px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
+.sw-secWarn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;font-size:11px;line-height:1.6;color:var(--dsw-alias-state-error-primary)}
 .sw-foot{flex:none;display:flex;align-items:center;gap:10px;padding:7px 18px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;letter-spacing:.01em;color:var(--dsw-alias-label-secondary)}
 .sw-foot-tip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sw-foot .sw-spacer{flex:1 1 8px}
@@ -460,8 +484,9 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     confirmClear: false,
     confirmPurge: false,
     settingsOpen: false,
-    importPending: null, // { notes, fileName, count } —— 选好文件、等用户决定合并还是覆盖
+    importPending: null, // { notes, fileName, count } 或 { envelope, fileName, encrypted:true } —— 选好文件、等用户决定合并还是覆盖
     importArmed: false, // 「覆盖」的第二次确认
+    importPassphrase: '', // 加密备份导入时的口令（只在内存里，导入完就清）
     trashOpen: trashPref.pinned,
     trashPinned: trashPref.pinned,
     toasts: [], // [{ id, text, kind, action? }] —— 最多 3 条，互不顶掉
@@ -842,6 +867,20 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.json'
   }
 
+  /** 把 JSON 存成下载文件（明文/加密备份共用）。 */
+  function downloadJson(payload, fileName) {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 4000)
+    return link.download
+  }
+
   /** 导出：拉一份完整数据（墙上 + 回收站），用 Blob 触发下载。 */
   async function exportBackup() {
     try {
@@ -849,26 +888,31 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       const text = await res.text()
       const data = JSON.parse(text)
       if (data.ok === false) throw new Error(data.error || '导出失败')
-      const payload = JSON.stringify({
+      const name = downloadJson({
         version: data.version,
         app: data.app,
         packageVersion: data.packageVersion,
         exportedAt: data.exportedAt,
         notes: data.notes,
-      }, null, 2)
-      const blob = new Blob([payload], { type: 'application/json' })
-      const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = backupFileName()
-      document.body.appendChild(link)
-      link.click()
-      link.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 4000)
-      notify('已导出 ' + data.notes.length + ' 张便签到 ' + link.download, 'ok')
+      }, backupFileName())
+      notify('已导出 ' + data.notes.length + ' 张便签到 ' + name, 'ok')
     } catch (error) {
       notify('导出失败：' + String(error?.message || error), 'error')
     }
+  }
+
+  /** 导出加密备份：口令只这一次用，不落盘；文件里是 AES-GCM 信封。 */
+  async function exportEncryptedBackup(passphrase) {
+    const data = await rpc('/export/encrypted', { passphrase })
+    const name = 'sticky-wall-encrypted-' + backupFileName().replace(/^sticky-wall-/, '')
+    downloadJson({
+      version: 1,
+      app: data.app,
+      packageVersion: data.packageVersion,
+      exportedAt: data.exportedAt,
+      envelope: data.envelope,
+    }, name)
+    return name
   }
 
   /** 选文件 → 只解析、不写入，先把「要导入几张」摆给用户看。 */
@@ -877,30 +921,44 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     try {
       const text = await file.text()
       const data = JSON.parse(text)
+      const envelope = data !== null && typeof data === 'object' && data.envelope !== null && typeof data.envelope === 'object'
+        ? data.envelope
+        : (data?.encrypted === true ? data : null)
+      if (envelope !== null && envelope.encrypted === true) {
+        setState({ importPending: { envelope, fileName: file.name, encrypted: true }, importArmed: false, importPassphrase: '' })
+        return
+      }
       const notes = Array.isArray(data?.notes) ? data.notes : (Array.isArray(data) ? data : null)
       if (notes === null) throw new Error('不是便签墙的备份文件（找不到 notes 数组）')
       if (notes.length === 0) throw new Error('文件里没有便签')
-      setState({ importPending: { notes, fileName: file.name, count: notes.length }, importArmed: false })
+      setState({ importPending: { notes, fileName: file.name, count: notes.length }, importArmed: false, importPassphrase: '' })
     } catch (error) {
       notify('这个文件读不了：' + String(error?.message || error), 'error')
-      setState({ importPending: null, importArmed: false })
+      setState({ importPending: null, importArmed: false, importPassphrase: '' })
     }
   }
 
   async function applyImport(mode) {
     const pending = state.importPending
     if (pending === null) return
+    if (pending.encrypted === true && state.importPassphrase === '') {
+      notify('先输入加密备份的口令', 'error')
+      return
+    }
     if (mode === 'replace' && state.importArmed !== true) {
       setState({ importArmed: true })
       return
     }
     try {
-      const data = await rpc('/import', { mode, notes: pending.notes, confirm: mode === 'replace' })
+      const body = pending.encrypted === true
+        ? { mode, envelope: pending.envelope, passphrase: state.importPassphrase, confirm: mode === 'replace' }
+        : { mode, notes: pending.notes, confirm: mode === 'replace' }
+      const data = await rpc('/import', body)
       mergeRemote(data.notes)
       if (Array.isArray(data.trash)) mergeTrash(data.trash)
-      setState({ importPending: null, importArmed: false, savedAt: Date.now() })
+      setState({ importPending: null, importArmed: false, importPassphrase: '', savedAt: Date.now() })
       notify(mode === 'replace'
-        ? '已用备份替换整面墙（' + pending.count + ' 张）'
+        ? '已用备份替换整面墙（' + (typeof data.added === 'number' ? data.added : pending.count) + ' 张）'
         : '已合并 ' + (typeof data.added === 'number' ? data.added : pending.count) + ' 张便签', 'ok')
     } catch (error) {
       notify('导入失败：' + String(error?.message || error), 'error')
@@ -1909,6 +1967,324 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     return (n / 1024 / 1024).toFixed(1) + ' MB'
   }
 
+  // -------------------------------------------------------------------------
+  // 加密：解锁屏 + 数据保护设置
+  // -------------------------------------------------------------------------
+
+  /** 锁定态的全屏解锁卡。口令只进内存，解锁完就清。 */
+  function LockScreen() {
+    const wall = useWall()
+    const [passphrase, setPassphrase] = React.useState('')
+    const [remember, setRemember] = React.useState(false)
+    const [busy, setBusy] = React.useState(false)
+    const [error, setError] = React.useState('')
+
+    async function submit(event) {
+      event.preventDefault()
+      if (busy) return
+      if (passphrase === '') {
+        setError('请输入口令')
+        return
+      }
+      setBusy(true)
+      setError('')
+      try {
+        await rpc('/unlock', { passphrase, remember: remember === true })
+        setPassphrase('')
+        await load(true, true)
+        notify('已解锁', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const canRemember = wall.store !== null && wall.store.credentialsAvailable === true
+    return React.createElement('div', { className: 'sw-locked' },
+      React.createElement('form', { className: 'sw-lockedCard', onSubmit: submit },
+        React.createElement('div', { className: 'sw-lockedTitle' }, '便签墙已加密'),
+        React.createElement('div', { className: 'sw-lockedDesc' }, '数据在本机是 AES-256-GCM 密文；输入口令解锁后才能读写。'),
+        React.createElement('input', {
+          className: 'sw-input',
+          type: 'password',
+          autoFocus: true,
+          value: passphrase,
+          placeholder: '口令',
+          'aria-label': '口令',
+          autoComplete: 'current-password',
+          onChange: (event) => {
+            setPassphrase(event.target.value)
+            if (error !== '') setError('')
+          },
+        }),
+        canRemember ? React.createElement('label', { className: 'sw-check' },
+          React.createElement('input', {
+            type: 'checkbox',
+            checked: remember,
+            onChange: (event) => setRemember(event.target.checked),
+          }),
+          '记住口令（仅本机；凭据文件本身是明文）') : null,
+        error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error),
+        React.createElement('button', {
+          type: 'submit',
+          className: 'sw-btn sw-btn--primary',
+          disabled: busy,
+        }, busy ? '解锁中…' : '解锁'),
+        React.createElement('div', { className: 'sw-lockedPath' }, shortPath(wall.store === null ? '' : wall.store.path)),
+        React.createElement('div', { className: 'sw-lockedHint' }, '口令丢了就解不开；当前文件没有被改动。')))
+  }
+
+  /** 设置面板里的「数据保护」区：启用 / 关闭加密、锁定、删除副本、加密导出。 */
+  function SecuritySection() {
+    const wall = useWall()
+    const store = wall.store
+    const [passphrase, setPassphrase] = React.useState('')
+    const [confirmPassphrase, setConfirmPassphrase] = React.useState('')
+    const [keepPlain, setKeepPlain] = React.useState(false)
+    const [remember, setRemember] = React.useState(false)
+    const [showEnable, setShowEnable] = React.useState(false)
+    const [disableArmed, setDisableArmed] = React.useState(false)
+    const [exportPassphrase, setExportPassphrase] = React.useState('')
+    const [busy, setBusy] = React.useState('')
+    const [error, setError] = React.useState('')
+
+    if (store === null) return null
+    const files = store.files !== null && typeof store.files === 'object' ? store.files : {}
+    const encrypted = store.encrypted === true
+    const locked = store.locked === true
+    const canRemember = store.credentialsAvailable === true
+
+    async function enable(event) {
+      event.preventDefault()
+      if (busy !== '') return
+      if (passphrase.length < 8) { setError('口令至少 8 位'); return }
+      if (passphrase !== confirmPassphrase) { setError('两次输入的口令不一致'); return }
+      setBusy('enable')
+      setError('')
+      try {
+        const data = await rpc('/security/enable', { passphrase, keepPlain, remember })
+        setPassphrase('')
+        setConfirmPassphrase('')
+        setShowEnable(false)
+        await load(true, true)
+        const warnings = Array.isArray(data.warnings) ? data.warnings : []
+        notify(warnings.length > 0 ? '已启用加密（' + warnings.join('；') + '）' : '已启用加密', warnings.length > 0 ? 'error' : 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function disable() {
+      if (busy !== '' || locked) return
+      if (disableArmed !== true) {
+        setDisableArmed(true)
+        setTimeout(() => setDisableArmed(false), 4000)
+        return
+      }
+      setBusy('disable')
+      setError('')
+      try {
+        await rpc('/security/disable', {})
+        setDisableArmed(false)
+        await load(true, true)
+        notify('已关闭加密（密文副本保留，可手动删除）', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function lock() {
+      if (busy !== '' || locked) return
+      setBusy('lock')
+      setError('')
+      try {
+        await rpc('/lock', {})
+        await load(true, true)
+        notify('已锁定', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function removeCopy(which) {
+      if (busy !== '') return
+      setBusy('remove-' + which)
+      setError('')
+      try {
+        await rpc('/security/remove-' + which, { confirm: true })
+        await load(true, true)
+        notify('已删除' + (which === 'plain' ? '明文' : '密文') + '副本', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function forget() {
+      if (busy !== '') return
+      setBusy('forget')
+      try {
+        await rpc('/security/forget', {})
+        await load(true, true)
+        notify('已停止记住口令', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function exportEncrypted(event) {
+      event.preventDefault()
+      if (exportPassphrase.length < 8) { setError('导出用的口令至少 8 位'); return }
+      setBusy('export')
+      setError('')
+      try {
+        const name = await exportEncryptedBackup(exportPassphrase)
+        setExportPassphrase('')
+        notify('已导出加密备份：' + name, 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    function fileRow(label, info, active) {
+      const file = info !== null && typeof info === 'object' ? info : {}
+      return React.createElement('div', { className: 'sw-secFile', 'data-active': String(active) },
+        React.createElement('span', null, label),
+        React.createElement('span', { className: 'sw-secMuted' }, file.exists === true ? formatBytes(file.bytes) : '不存在'),
+        active ? React.createElement('span', { className: 'sw-secTag' }, '当前') : null)
+    }
+
+    const header = React.createElement('div', { className: 'sw-secHead' },
+      React.createElement('span', { className: 'sw-secTitle' }, '数据保护'),
+      React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(encrypted) }, encrypted ? '已加密' : '明文'))
+
+    if (locked) {
+      return React.createElement('div', { className: 'sw-sec' }, header,
+        React.createElement('p', { className: 'sw-hint' }, '已锁定：解锁后才能修改加密设置。'),
+        React.createElement('div', { className: 'sw-secRow' },
+          fileRow('明文文件', files.plain, store.mode === 'plain'),
+          fileRow('密文文件', files.vault, store.mode === 'vault')))
+    }
+
+    return React.createElement('div', { className: 'sw-sec' },
+      header,
+      React.createElement('div', { className: 'sw-secRow' },
+        fileRow('明文文件', files.plain, store.mode === 'plain'),
+        fileRow('密文文件', files.vault, store.mode === 'vault')),
+      encrypted
+        ? React.createElement('div', { className: 'sw-secBody' },
+          React.createElement('p', { className: 'sw-hint' },
+            'AES-256-GCM + scrypt。口令不落盘；换机器用同一口令解锁。',
+            store.rememberPassphrase === true ? ' 当前记住了本机口令。' : ''),
+          files.plain !== null && typeof files.plain === 'object' && files.plain.exists === true
+            ? React.createElement('p', { className: 'sw-secWarn' }, '明文副本还在磁盘上：1.8 会读它，并且它绕过加密。',
+              React.createElement('button', {
+                type: 'button',
+                className: 'sw-miniBtn sw-miniBtn--danger',
+                disabled: busy !== '',
+                onClick: () => removeCopy('plain'),
+              }, '删除明文副本'))
+            : null,
+          React.createElement('div', { className: 'sw-secActions' },
+            React.createElement('button', {
+              type: 'button',
+              className: 'sw-btn',
+              disabled: busy !== '',
+              onClick: lock,
+            }, '立即锁定'),
+            React.createElement('button', {
+              type: 'button',
+              className: 'sw-btn' + (disableArmed ? ' sw-btn--danger' : ''),
+              disabled: busy !== '',
+              onClick: disable,
+            }, disableArmed ? '再点一次关闭加密' : '关闭加密'),
+            store.rememberPassphrase === true
+              ? React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busy !== '', onClick: forget }, '停止记住口令')
+              : null),
+          React.createElement('form', { className: 'sw-secForm', onSubmit: exportEncrypted },
+            React.createElement('div', { className: 'sw-secFormLabel' }, '导出加密备份（独立口令，换机器导入时用）'),
+            React.createElement('div', { className: 'sw-secFormRow' },
+              React.createElement('input', {
+                className: 'sw-input',
+                type: 'password',
+                value: exportPassphrase,
+                placeholder: '备份口令（至少 8 位）',
+                'aria-label': '加密备份口令',
+                onChange: (event) => setExportPassphrase(event.target.value),
+              }),
+              React.createElement('button', { type: 'submit', className: 'sw-btn', disabled: busy !== '' }, '导出')),
+            error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error)))
+        : React.createElement('div', { className: 'sw-secBody' },
+          React.createElement('p', { className: 'sw-hint' },
+            '当前数据是明文 JSON。启用后本机文件变成密文；口令丢失不可恢复，也不会再自动生成明文快照。'),
+          files.vault !== null && typeof files.vault === 'object' && files.vault.exists === true
+            ? React.createElement('p', { className: 'sw-secWarn' }, '磁盘上还有一份密文副本（不是当前数据）。',
+              React.createElement('button', {
+                type: 'button',
+                className: 'sw-miniBtn sw-miniBtn--danger',
+                disabled: busy !== '',
+                onClick: () => removeCopy('vault'),
+              }, '删除密文副本'))
+            : null,
+          showEnable
+            ? React.createElement('form', { className: 'sw-secForm', onSubmit: enable },
+              React.createElement('input', {
+                className: 'sw-input',
+                type: 'password',
+                value: passphrase,
+                placeholder: '口令（至少 8 位，丢了无法恢复）',
+                'aria-label': '新口令',
+                onChange: (event) => setPassphrase(event.target.value),
+              }),
+              React.createElement('input', {
+                className: 'sw-input',
+                type: 'password',
+                value: confirmPassphrase,
+                placeholder: '再输一次口令',
+                'aria-label': '确认口令',
+                onChange: (event) => setConfirmPassphrase(event.target.value),
+              }),
+              React.createElement('label', { className: 'sw-check' },
+                React.createElement('input', {
+                  type: 'checkbox',
+                  checked: keepPlain,
+                  onChange: (event) => setKeepPlain(event.target.checked),
+                }),
+                '保留明文副本（1.8 还能读，但会和密文分叉）'),
+              canRemember ? React.createElement('label', { className: 'sw-check' },
+                React.createElement('input', {
+                  type: 'checkbox',
+                  checked: remember,
+                  onChange: (event) => setRemember(event.target.checked),
+                }),
+                '记住口令（仅本机；凭据文件是明文）') : null,
+              error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error),
+              React.createElement('div', { className: 'sw-secActions' },
+                React.createElement('button', { type: 'submit', className: 'sw-btn sw-btn--primary', disabled: busy !== '' }, '启用加密'),
+                React.createElement('button', {
+                  type: 'button',
+                  className: 'sw-btn',
+                  onClick: () => { setShowEnable(false); setError(''); setPassphrase(''); setConfirmPassphrase('') },
+                }, '取消')))
+            : React.createElement('button', {
+              type: 'button',
+              className: 'sw-btn sw-btn--primary',
+              onClick: () => setShowEnable(true),
+            }, '启用加密')))
+  }
+
   function SettingsPanel() {
     const wall = useWall()
     const store = wall.store
@@ -1979,7 +2355,16 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             }))),
         pending === null ? null : React.createElement('div', { className: 'sw-importBox' },
           React.createElement('div', { className: 'sw-importTitle' },
-            '已选 ', React.createElement('b', null, pending.fileName), '（', pending.count, ' 张）'),
+            '已选 ', React.createElement('b', null, pending.fileName),
+            pending.encrypted === true ? '（加密备份，需要口令）' : '（' + pending.count + ' 张）'),
+          pending.encrypted === true ? React.createElement('input', {
+            className: 'sw-input',
+            type: 'password',
+            value: wall.importPassphrase,
+            placeholder: '备份口令',
+            'aria-label': '备份口令',
+            onChange: (event) => setState({ importPassphrase: event.target.value }),
+          }) : null,
           React.createElement('div', { className: 'sw-importActions' },
             React.createElement('button', {
               type: 'button',
@@ -1996,8 +2381,9 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             React.createElement('button', {
               type: 'button',
               className: 'sw-miniBtn',
-              onClick: () => setState({ importPending: null, importArmed: false }),
-            }, '取消')))))
+              onClick: () => setState({ importPending: null, importArmed: false, importPassphrase: '' }),
+            }, '取消'))),
+        React.createElement(SecuritySection, null)))
   }
 
   // -------------------------------------------------------------------------
@@ -2303,14 +2689,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             noneMatched ? React.createElement('div', { className: 'sw-empty' },
               React.createElement('div', { className: 'sw-empty-title' }, wall.pinnedOnly && query === '' ? '没有置顶的便签' : '没有匹配的便签'),
               React.createElement('div', { className: 'sw-empty-desc' }, '换个关键词，或点「置顶」取消筛选。')) : null)),
-        wall.locked ? React.createElement('div', { className: 'sw-locked', role: 'status' },
-          React.createElement('div', { className: 'sw-lockedCard' },
-            React.createElement('div', { className: 'sw-lockedTitle' }, '便签墙已加密'),
-            React.createElement('div', { className: 'sw-lockedDesc' }, wall.lockReason || '需要口令解锁后才能读写。'),
-            React.createElement('div', { className: 'sw-lockedPath' }, shortPath(wall.store === null ? '' : wall.store.path)),
-            React.createElement('div', { className: 'sw-lockedHint' }, '当前版本只读：数据文件没有被改动。升级到支持解锁的版本后，在这里输入口令即可继续使用。'))) : null,
+        wall.locked ? React.createElement(LockScreen, null) : null,
         // 只有墙真的能滚时才出现：一键到最上 / 最下
-        React.createElement('div', { className: 'sw-scroll', 'data-visible': String(scrollState.scrollable) },          React.createElement('button', {
+        React.createElement('div', { className: 'sw-scroll', 'data-visible': String(scrollState.scrollable) },
+          React.createElement('button', {
             type: 'button',
             className: 'sw-scrollBtn',
             'aria-label': '滚到最上',

@@ -15,9 +15,10 @@ import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createStorage, resolveStorePath } from './lib/storage.js'
+import { KDF_DEFAULTS, decryptVault, deriveKey, encryptVault, isEncryptedEnvelope, newSalt } from './lib/crypto.js'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.9.0'
+const PACKAGE_VERSION = '1.10.0'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
@@ -279,12 +280,79 @@ export function apply(ctx, config) {
   /** 加密文件在前向兼容里的锁定态：1.9 不认识密文，绝不覆盖它，等 1.10 的解锁。 */
   let locked = false
   let lockReason = ''
+  /** 解锁后缓存的派生密钥 / 盐 / KDF 参数：保存时不用每次再 scrypt（56ms）。 */
+  let vaultKey = null
+  let vaultSalt = ''
+  let vaultKdf = null
+  /** 凭据服务里的引用名（口令模式；只有用户明确「记住」才写）。 */
+  const PASSPHRASE_REF = 'DSH_STICKY_WALL_PASSPHRASE'
   let writeChain = Promise.resolve()
 
-  /** 持久化：交给 storage（v2 信封 / 校验和 / fsync / 快照），写失败只记日志不抛（UI 仍可继续用）。 */
+  /** 取凭据服务（可选依赖；宿主没有就返回 undefined）。 */
+  function credentialsService() {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get('credentials') : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  async function rememberPassphrase(passphrase) {
+    const service = credentialsService()
+    if (service === undefined || service === null || typeof service.set !== 'function') {
+      throw new Error('当前宿主没有凭据服务，无法记住口令')
+    }
+    await service.set(PASSPHRASE_REF, passphrase)
+    storage.patchConfig({ rememberPassphrase: true })
+  }
+
+  async function forgetPassphrase() {
+    const service = credentialsService()
+    try {
+      if (service !== undefined && service !== null && typeof service.unset === 'function') await service.unset(PASSPHRASE_REF)
+    } catch { /* 清不掉的口令不影响其它操作 */ }
+    storage.patchConfig({ rememberPassphrase: false })
+  }
+
+  /** 把读盘数组收敛成便签；保留文件里的 createdAt/updatedAt，避免每次重启顺序全变。 */
+  function normalizeLoadedList(list) {
+    return (Array.isArray(list) ? list : []).map((item) => {
+      const n = normalizeNote(item, undefined)
+      return {
+        ...n,
+        createdAt: clampNumber(item?.createdAt, 0, 8.64e15, n.createdAt),
+        updatedAt: clampNumber(item?.updatedAt, 0, 8.64e15, n.updatedAt),
+      }
+    })
+  }
+
+  /** 回收站按保留期清（只清内存 + 立即落盘），返回是否清理过。 */
+  function sweepTrash() {
+    const expired = notes.filter((n) => n.trashed && nowMs() - (n.deletedAt || 0) > TRASH_TTL_MS)
+    if (expired.length === 0) return false
+    notes = notes.filter((n) => !expired.includes(n))
+    console.log(`[dsh-plugin-sticky-wall] 清理 ${expired.length} 张超过 ${TRASH_DAYS} 天的回收站便签`)
+    persist('trash-ttl')
+    return true
+  }
+
+  /** 持久化：明文走 storage.save；密文用缓存的密钥现场加密。写失败只记日志不抛。 */
   function persist(reason = '') {
     if (locked) return writeChain
-    writeChain = storage.save(notes, reason === '' ? {} : { reason })
+    const mode = storage.getConfig().active
+    if (mode === 'vault') {
+      if (vaultKey === null || vaultSalt === '') return writeChain
+      const envelope = encryptVault({
+        notes,
+        deviceId: storage.deviceId(),
+        key: vaultKey,
+        salt: vaultSalt,
+        kdfParams: vaultKdf,
+      })
+      writeChain = storage.saveEnvelope(envelope, { mode: 'vault' })
+      return writeChain
+    }
+    writeChain = storage.save(notes)
     return writeChain
   }
 
@@ -292,33 +360,22 @@ export function apply(ctx, config) {
     const result = storage.load()
     corruptBackup = result.corruptBackup || ''
     fallbackFrom = result.fallbackFrom || ''
-    locked = result.encrypted === true
-    lockReason = locked ? '便签数据已加密：需要口令解锁' : ''
-    if (locked) {
+    if (result.encrypted === true) {
+      // 密文：先锁着；有「记住的口令」再异步自动解锁（见 boot 末尾）
+      locked = true
+      lockReason = '便签数据已加密：请输入口令解锁'
       notes = []
       return result
     }
+    locked = false
+    lockReason = ''
     const list = Array.isArray(result.notes) ? result.notes : []
     // 读盘不截断：截断 = 静默丢数据（写入侧已经限流，这里只做提示，绝不删东西）
     if (list.length > MAX_NOTES + MAX_TRASH) {
       console.warn(`[dsh-plugin-sticky-wall] ${storePath} 里有 ${list.length} 条（上限 ${MAX_NOTES} + 回收站 ${MAX_TRASH}），已全部载入；新增会被拒绝，建议清理回收站`)
     }
-    notes = list.map((item) => {
-      const n = normalizeNote(item, undefined)
-      // 读盘不该刷新 updatedAt：沿用文件里的值，否则每次重启顺序全变
-      return {
-        ...n,
-        createdAt: clampNumber(item?.createdAt, 0, 8.64e15, n.createdAt),
-        updatedAt: clampNumber(item?.updatedAt, 0, 8.64e15, n.updatedAt),
-      }
-    })
-    // 回收站：只按保留期清（超过 30 天），不再按条数裁剪 —— 条数在删除时就管住了
-    const expired = notes.filter((n) => n.trashed && nowMs() - (n.deletedAt || 0) > TRASH_TTL_MS)
-    if (expired.length > 0) {
-      notes = notes.filter((n) => !expired.includes(n))
-      console.log(`[dsh-plugin-sticky-wall] 清理 ${expired.length} 张超过 ${TRASH_DAYS} 天的回收站便签`)
-      persist('trash-ttl')
-    }
+    notes = normalizeLoadedList(list)
+    sweepTrash()
     return result
   }
 
@@ -331,6 +388,137 @@ export function apply(ctx, config) {
   } else if (loaded.needsUpgrade === true && loaded.corruptBackup === undefined) {
     // 老 v1 文件升级成 v2 信封（有校验和、带 savedAt）
     persist('upgrade')
+  }
+
+  // -------------------------------------------------------------------------
+  // 加密：解锁 / 锁定 / 启用 / 关闭
+  // -------------------------------------------------------------------------
+
+  /**
+   * 用口令解锁当前 vault。成功后缓存派生密钥，后续保存不用每次 scrypt。
+   * @param {string} passphrase
+   * @returns {{ notes: Array }}
+   */
+  function unlockWith(passphrase) {
+    const result = storage.load()
+    if (result.encrypted !== true || !isEncryptedEnvelope(result.envelope)) {
+      throw Object.assign(new Error('当前没有加密数据需要解锁'), { code: 'E_NOT_LOCKED' })
+    }
+    const decoded = decryptVault(result.envelope, passphrase)
+    notes = normalizeLoadedList(decoded.notes)
+    vaultKey = decoded.key
+    vaultSalt = decoded.salt
+    const params = result.envelope?.crypto?.kdfParams ?? {}
+    vaultKdf = {
+      N: Number(params.N) || KDF_DEFAULTS.N,
+      r: Number(params.r) || KDF_DEFAULTS.r,
+      p: Number(params.p) || KDF_DEFAULTS.p,
+      maxmem: Number(params.maxmem) || KDF_DEFAULTS.maxmem,
+    }
+    locked = false
+    lockReason = ''
+    sweepTrash()
+    return { notes }
+  }
+
+  /** 立即锁定：清掉内存里的密钥和便签（记住的口令保留在凭据里，下次启动还能自动解锁）。 */
+  function lockNow() {
+    if (storage.getConfig().active !== 'vault') return false
+    vaultKey = null
+    vaultSalt = ''
+    vaultKdf = null
+    notes = []
+    locked = true
+    lockReason = '便签数据已加密：请输入口令解锁'
+    return true
+  }
+
+  /**
+   * 启用加密：写 vault → 读回解密校验 → 切 active →（按用户选择）删明文。
+   * @param {{ passphrase: string, keepPlain?: boolean, remember?: boolean }} input
+   */
+  async function enableEncryption(input) {
+    const passphrase = typeof input.passphrase === 'string' ? input.passphrase : ''
+    if (passphrase.length < 8) throw new Error('口令至少 8 位（丢了不可恢复，请用长一点的）')
+    if (storage.getConfig().active === 'vault') throw new Error('已经处于加密模式')
+    if (locked) throw new Error('当前是锁定态，先解锁再改加密设置')
+
+    const salt = newSalt()
+    const key = deriveKey(passphrase, Buffer.from(salt, 'base64'), KDF_DEFAULTS)
+    const envelope = encryptVault({
+      notes,
+      deviceId: storage.deviceId(),
+      key,
+      salt,
+      kdfParams: KDF_DEFAULTS,
+    })
+    // 先验证这份密文真的能解开，再切 active —— 写坏了绝不能把用户锁在外面
+    const verify = decryptVault(envelope, passphrase)
+    if (verify.notes.length !== notes.length) throw new Error('加密自检失败（条数不一致），已中止')
+
+    await storage.saveEnvelope(envelope, { mode: 'vault' })
+    await storage.flush()
+    // 写盘失败时 storage 只记日志不抛：必须从磁盘读回来验证，验不过绝不动明文、不切 active
+    const written = storage.readEnvelopeFile('vault')
+    const onDisk = decryptVault(written.envelope, passphrase)
+    if (onDisk.notes.length !== notes.length) throw new Error('加密自检失败（磁盘上的条数不一致），已中止')
+    storage.setActive('vault')
+    vaultKey = key
+    vaultSalt = salt
+    vaultKdf = { ...KDF_DEFAULTS }
+    locked = false
+    lockReason = ''
+
+    const warnings = []
+    if (input.remember === true) {
+      try {
+        await rememberPassphrase(passphrase)
+      } catch (error) {
+        warnings.push('口令没能记进凭据服务：' + (error?.message || String(error)))
+      }
+    }
+    if (input.keepPlain !== true) {
+      try {
+        storage.deleteFile('plain')
+      } catch (error) {
+        warnings.push('明文文件删除失败，请手动删除：' + (error?.message || String(error)))
+      }
+    }
+    return { warnings }
+  }
+
+  /** 关闭加密：写一份明文 → 切 active → 保留 vault（可手动删）。 */
+  async function disableEncryption() {
+    if (storage.getConfig().active !== 'vault') throw new Error('当前没有启用加密')
+    if (locked) throw new Error('请先解锁再关闭加密')
+    storage.snapshot('pre-decrypt')
+    await storage.save(notes, { mode: 'plain' })
+    await storage.flush()
+    if (storage.fileInfo('plain').exists !== true) throw new Error('写明文失败，已保留加密模式（可重试）')
+    storage.setActive('plain')
+    vaultKey = null
+    vaultSalt = ''
+    vaultKdf = null
+    if (storage.getConfig().rememberPassphrase === true) await forgetPassphrase()
+    return {}
+  }
+
+  // 启动时如果有「记住的口令」，异步自动解锁（不阻塞 apply）
+  if (locked) {
+    void (async () => {
+      if (storage.getConfig().rememberPassphrase !== true) return
+      const service = credentialsService()
+      if (service === undefined || service === null || typeof service.resolve !== 'function') return
+      try {
+        const found = await service.resolve(PASSPHRASE_REF)
+        const pass = typeof found?.value === 'string' ? found.value : ''
+        if (pass === '') return
+        unlockWith(pass)
+        console.log('[dsh-plugin-sticky-wall] 已用记住的口令自动解锁')
+      } catch (error) {
+        console.error('[dsh-plugin-sticky-wall] 自动解锁失败：', error?.message || String(error))
+      }
+    })()
   }
 
   // ---- 变更入口（HTTP 与工具共用同一套语义） ----
@@ -464,6 +652,10 @@ export function apply(ctx, config) {
         deviceId: info.deviceId,
         locked,
         lockReason,
+        encrypted: info.mode === 'vault',
+        rememberPassphrase: info.rememberPassphrase,
+        credentialsAvailable: credentialsService() !== undefined && credentialsService() !== null,
+        files: info.files,
       },
     }
   }
@@ -577,8 +769,8 @@ export function apply(ctx, config) {
           sendJson(res, 200, Object.assign({ ok: true }, snapshotBody(withTrash)))
           return
         }
-        // 加密锁定：除快照外一律拒绝，绝不让 1.9 把密文当空墙覆盖掉
-        if (locked) {
+        // 加密锁定：除快照和「解锁」外一律拒绝，绝不让低版本把密文当空墙覆盖掉
+        if (locked && !(req.method === 'POST' && action === '/unlock')) {
           sendJson(res, 423, { ok: false, locked: true, error: lockReason })
           return
         }
@@ -608,6 +800,111 @@ export function apply(ctx, config) {
           return
         }
 
+        // ---- 加密：解锁 / 锁定 / 启用 / 关闭 / 删除副本 ----
+
+        if (action === '/unlock') {
+          const passphrase = typeof body?.passphrase === 'string' ? body.passphrase : ''
+          if (passphrase === '') {
+            sendJson(res, 400, { ok: false, error: '请输入口令' })
+            return
+          }
+          try {
+            unlockWith(passphrase)
+            let remembered = false
+            if (body?.remember === true) {
+              try {
+                await rememberPassphrase(passphrase)
+                remembered = true
+              } catch (error) {
+                console.error('[dsh-plugin-sticky-wall] 记住口令失败：', error?.message || String(error))
+              }
+            }
+            sendJson(res, 200, Object.assign({ ok: true, remembered }, snapshotBody()))
+          } catch (error) {
+            const wrong = error?.code === 'E_BAD_PASSPHRASE'
+            sendJson(res, wrong ? 401 : 400, { ok: false, error: wrong ? '口令不对（或文件已损坏）' : (error?.message || String(error)) })
+          }
+          return
+        }
+
+        if (action === '/lock') {
+          await durable()
+          const ok = lockNow()
+          sendJson(res, ok ? 200 : 400, ok
+            ? Object.assign({ ok: true }, snapshotBody())
+            : { ok: false, error: '当前没有启用加密' })
+          return
+        }
+
+        if (action === '/security/enable') {
+          try {
+            const result = await enableEncryption({
+              passphrase: typeof body?.passphrase === 'string' ? body.passphrase : '',
+              keepPlain: body?.keepPlain === true,
+              remember: body?.remember === true,
+            })
+            await durable()
+            sendJson(res, 200, Object.assign({ ok: true, warnings: result.warnings }, snapshotBody()))
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+          }
+          return
+        }
+
+        if (action === '/security/disable') {
+          try {
+            await disableEncryption()
+            await durable()
+            sendJson(res, 200, Object.assign({ ok: true }, snapshotBody()))
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+          }
+          return
+        }
+
+        if (action === '/security/remove-plain' || action === '/security/remove-vault') {
+          const which = action === '/security/remove-plain' ? 'plain' : 'vault'
+          if (body?.confirm !== true) {
+            sendJson(res, 400, { ok: false, error: '删除副本需要 confirm:true' })
+            return
+          }
+          if (storage.getConfig().active === which) {
+            sendJson(res, 400, { ok: false, error: '当前生效的文件不能删（先切到另一个模式）' })
+            return
+          }
+          try {
+            const removed = storage.deleteFile(which)
+            sendJson(res, 200, Object.assign({ ok: true, removed }, snapshotBody()))
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: '删除失败：' + (error?.message || String(error)) })
+          }
+          return
+        }
+
+        if (action === '/security/forget') {
+          await forgetPassphrase()
+          sendJson(res, 200, Object.assign({ ok: true }, snapshotBody()))
+          return
+        }
+
+        if (action === '/export/encrypted') {
+          const passphrase = typeof body?.passphrase === 'string' ? body.passphrase : ''
+          if (passphrase.length < 8) {
+            sendJson(res, 400, { ok: false, error: '导出用的口令至少 8 位' })
+            return
+          }
+          const salt = newSalt()
+          const envelope = encryptVault({ notes, deviceId: storage.deviceId(), passphrase, salt, kdfParams: KDF_DEFAULTS })
+          sendJson(res, 200, {
+            ok: true,
+            app: 'dsh-plugin-sticky-wall',
+            packageVersion: PACKAGE_VERSION,
+            exportedAt: new Date(nowMs()).toISOString(),
+            envelope,
+          })
+          return
+        }
+
         if (action === '/import') {
           const mode = body?.mode === 'replace' ? 'replace' : 'merge'
           // 覆盖现有是不可逆的：客户端要点两次，服务端再要一次 confirm，挡住本机脚本一键换墙
@@ -616,7 +913,19 @@ export function apply(ctx, config) {
             return
           }
           const rawNotes = Array.isArray(body?.notes) ? body.notes : (Array.isArray(body?.data?.notes) ? body.data.notes : [])
-          const result = importNotes(rawNotes, mode)
+          let incoming = rawNotes
+          // 加密备份：先解密再走同一套 merge/replace 语义
+          if (isEncryptedEnvelope(body?.envelope)) {
+            try {
+              const decoded = decryptVault(body.envelope, typeof body?.passphrase === 'string' ? body.passphrase : '')
+              incoming = decoded.notes
+            } catch (error) {
+              const wrong = error?.code === 'E_BAD_PASSPHRASE'
+              sendJson(res, wrong ? 401 : 400, { ok: false, error: wrong ? '口令不对，无法解密这个备份' : (error?.message || String(error)) })
+              return
+            }
+          }
+          const result = importNotes(incoming, mode)
           await durable()
           sendJson(res, 200, Object.assign({ ok: true, added: result.added, replaced: result.replaced }, snapshotBody()))
           return

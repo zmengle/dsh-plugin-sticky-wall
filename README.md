@@ -68,6 +68,8 @@ dsh plugin add dsh-plugin-sticky-wall
   原子写 + fsync、写失败会备份原文件；旁边还有 `sticky-wall-backups/` 自动快照。
 - **备份与迁移**：工具栏齿轮里能导出 JSON（含回收站）、导入时可选合并或整体覆盖；设置面板还显示版本、
   条数、数据大小和路径。
+- **可选加密**：口令加密（AES-256-GCM + scrypt），明文 / 密文分文件，可随时锁定；
+  换机器用同一口令解锁。口令不落盘，丢了不可恢复。
 - **和模型联动**：5 个工具，说一句「把这条记到便签墙」就会真的贴上；
   模型贴来的 Markdown（`- [ ]` / `- ` / `1. `）会自动解析成复选框和列表；
   模型贴的便签 6 秒内自动出现在墙面上（面板可见时轮询）。
@@ -152,6 +154,20 @@ dsh plugin add dsh-plugin-sticky-wall
   面板显示「已加密」，快照带 `locked:true`，写入返回 423，模型工具明确报「需要解锁」，
   **密文文件一个字节都不动**。等 1.10 的解锁功能接上即可继续用。
 
+### 加密（可选，默认关）
+
+- 启用后数据写进 `sticky-wall.vault.json`（`sticky-wall.json` 是明文副本，默认删除）。
+  `sticky-wall.config.json` 的 `active` 决定读哪个；两份并存时设置面板里各一行、标「当前」，
+  可以单独删掉非当前的一份。**1.8 只会碰明文，所以密文不会被降级覆盖。**
+- 算法：AES-256-GCM；口令经 scrypt（N=32768 / maxmem 64MB，约 56ms）派生 32 字节密钥；
+  每个信封独立 salt / iv。口令错、文件被改都会解密失败，不会解出半截。
+- 口令**不落盘、不上传**；忘了就解不开，没有找回入口。启用时会二次确认，并强制勾选「我已保存口令」。
+- 启动即锁定：面板显示解锁卡；锁定时写入返回 423、模型工具报「需要解锁」，明文只留在解锁后的内存里。
+- 可选「记住口令」：存进 DSH 凭据（`~/.dsh/.credentials.yaml`）。**那个文件本身是明文**，
+  面板会提示；默认不勾。勾了之后重启会自动解锁。
+- **不会再自动生成明文快照**：加密后的备份/每日快照都是密文。要留明文只能显式勾「保留明文副本」。
+- 换机器：把 `sticky-wall.vault.json` 拷过去（或用「导出加密备份」），输入同一口令即可。
+
 ## 配置：把数据放到别处
 
 默认落在 `$DSH_HOME/sticky-wall.json`（一般就是 `~/.dsh/sticky-wall.json`）。
@@ -168,7 +184,7 @@ dsh plugin add dsh-plugin-sticky-wall
 
 - 换路径时如果新文件还不存在、而默认文件在，会**先把默认文件复制过去**，不会让老便签凭空消失。
 - 旁挂文件跟着 `storePath` 走：`<stem>.config.json`（active/deviceId/同步状态，不存密钥）、
-  `<stem>.vault.json`（1.10 的密文，启用后才有）、`<stem>-backups/`（自动快照）。
+  `<stem>.vault.json`（密文，启用加密后才有）、`<stem>-backups/`（自动快照）。
 - 当前实际用的路径显示在面板页脚右侧（`…/.dsh/sticky-wall.json`），点一下复制；改过配置会高亮成主题色。
 - 这个配置只在宿主侧生效，改完需要重启 DSH（和其它宿主改动一样）。
 
@@ -180,6 +196,7 @@ dsh-plugin-sticky-wall/
 ├── cordis.patch.yml    # 插入一行：id=sticky-wall, name=dsh-plugin-sticky-wall
 ├── index.js            # Host 半侧：行模型 / HTTP 端点 / 5 个模型工具（零第三方依赖）
 ├── lib/storage.js      # 存储层：v1/v2 信封、校验和、fsync、快照轮转、配置文件
+├── lib/crypto.js       # 加密：AES-256-GCM + scrypt 信封
 ├── client.js           # Client 半侧：ModuleLoader bundle，两处 slot 注册 + 整面墙的 UI
 ├── test/host.test.mjs  # Host 自测（node test/host.test.mjs）
 └── docs/               # 截图
@@ -189,6 +206,8 @@ dsh-plugin-sticky-wall/
   不碰 typert/remote，也就没有版本适配问题。
 - **端点**：`/snapshot`、`/upsert`、`/remove`（软删除）、`/restore`、`/purge`、`/purge-all`、`/clear`（也是软删除）、
   `GET /export`（导出整份数据）、`POST /import`（`mode=merge|replace`，`replace` 必须带 `confirm:true`，上限 8MB）。
+  加密相关：`/unlock`、`/lock`、`/security/enable`、`/security/disable`、`/security/remove-plain`、
+  `/security/remove-vault`、`/security/forget`、`/export/encrypted`。
   除了 upsert 的 saved/skipped/full，回包统一带 `{ notes, trash, trashCount, colors, store }`，客户端一份合并逻辑就能覆盖所有动作。
 - **导入的两条语义**：`merge` 只加不删、撞 id 自动换新 id（防止覆盖现有内容）；
   `replace` 整体替换（含回收站），UI 上要点两次确认。
@@ -273,6 +292,8 @@ dsh plugin remove dsh-plugin-sticky-wall
 - 轮询间隔 6 秒，多窗口同开时另一边的改动最多滞后一个周期。
 - 工具改正文会重建行，勾选状态会丢；要保留勾选请只在 UI 里改。
 - 删除有回收站兜底（30 天 / 500 张），但「彻底删除」和「清空回收站」不可撤销。
+- **口令丢失 = 数据打不开**：没有找回入口；1.10 也还没有「改口令轮换」（后续版本补）。
+- 加密只保护静态文件；**模型工具仍会把便签正文发给模型**，这一点加密不改变。
 - **写盘是整文件重写**：实测 50 张（94KB）一次保存往返约 3.4ms，顶到上限 500 张 + 100 张回收站（1.1MB）约 8–9ms
   （都是「轻回包」下的数字，机器不同会有出入）——够用，但再往上（几千张）就该换成增量格式或 SQLite 了。
   这也是「单文件 + 全量写」这个设计的真实上限。
