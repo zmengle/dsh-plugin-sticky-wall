@@ -179,6 +179,9 @@ dsh plugin add dsh-plugin-sticky-wall
 
 支持的仓库（能 `git push` 的 HTTPS 远程都行）：
 
+> 设置面板里有托管预设（CNB / GitHub / Gitee / GitLab / Gitea-Forgejo / 自定义），
+> 选中后会带出对应的注册、建仓、令牌入口；私有 GitLab、SSH、本地路径选「自定义」。
+
 | 托管 | 地址示例 | 凭据 |
 |---|---|---|
 | **CNB（推荐）** | `https://cnb.cool/分组/sticky-wall.git` | 用户名固定 `cnb` + 访问令牌（授权范围 `repo-code:rw`） |

@@ -22,6 +22,8 @@
 - 新增端点：`/sync/test`、`/sync/config`、`/sync/now`、`/sync/clear-token`；`snapshot.store.sync` 带完整状态。
 - **设置面板瘦身**：长说明收进「?」详情；面板加宽到 340px、内容可滚动；
   同步频率的复选框单独一行，不再被输入框挤成竖排。
+- **托管预设**：CNB / GitHub / Gitee / GitLab / Gitea-Forgejo / 自定义；
+  每个预设带注册、建仓、令牌入口；自定义支持私有 GitLab、SSH 与本地路径。
 - **发布前修**：`pullAndMerge` 把 `fetchReset` 返回的 `{empty:false}` 当布尔用（对象恒真），
   导致拉取后读不到远端设备文件、A/B 只能看到自己的便签。已修；
   用本地裸仓库跑通 A/B 加密同步 + 冲突副本（`node test/git.integration.test.mjs`）。

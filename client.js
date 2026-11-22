@@ -32,6 +32,87 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
   const COLOR_KEYS = Object.keys(PAPERS)
 
   /**
+   * 云同步的托管预设：只负责「填占位符 + 给官网/令牌/建仓入口」，
+   * 地址仍然由用户自己填（私有 GitLab、SSH、本地路径都走「自定义」）。
+   */
+  const GIT_HOSTS = {
+    cnb: {
+      label: 'CNB（推荐）',
+      defaultUser: 'cnb',
+      userHint: '用户名（固定 cnb）',
+      remoteHint: 'https://cnb.cool/你的分组/sticky-wall.git',
+      links: [
+        { label: '官网 / 登录', url: 'https://cnb.cool' },
+        { label: '访问令牌', url: 'https://cnb.cool/profile/token' },
+      ],
+    },
+    github: {
+      label: 'GitHub',
+      defaultUser: '',
+      userHint: '用户名（你的 GitHub 账号）',
+      remoteHint: 'https://github.com/你的用户名/sticky-wall.git',
+      links: [
+        { label: '注册', url: 'https://github.com/signup' },
+        { label: '新建仓库', url: 'https://github.com/new' },
+        { label: '令牌', url: 'https://github.com/settings/tokens' },
+      ],
+    },
+    gitee: {
+      label: 'Gitee',
+      defaultUser: '',
+      userHint: '用户名（你的 Gitee 账号）',
+      remoteHint: 'https://gitee.com/你的用户名/sticky-wall.git',
+      links: [
+        { label: '注册', url: 'https://gitee.com/signup' },
+        { label: '新建仓库', url: 'https://gitee.com/projects/new' },
+        { label: '令牌', url: 'https://gitee.com/profile/personal_access_tokens' },
+      ],
+    },
+    gitlab: {
+      label: 'GitLab',
+      defaultUser: '',
+      userHint: '用户名（你的 GitLab 账号）',
+      remoteHint: 'https://gitlab.com/你的用户名/sticky-wall.git',
+      links: [
+        { label: '注册', url: 'https://gitlab.com/users/sign_up' },
+        { label: '新建项目', url: 'https://gitlab.com/projects/new' },
+        { label: '令牌', url: 'https://gitlab.com/-/user_settings/personal_access_tokens' },
+      ],
+    },
+    gitea: {
+      label: 'Gitea / Forgejo',
+      defaultUser: '',
+      userHint: '用户名（你的实例账号）',
+      remoteHint: 'https://你的实例/owner/sticky-wall.git',
+      links: [
+        { label: 'Gitea 官网', url: 'https://gitea.io' },
+        { label: 'Forgejo 官网', url: 'https://forgejo.org' },
+      ],
+      note: '自建实例直接填地址',
+    },
+    custom: {
+      label: '自定义 / 私有 GitLab',
+      defaultUser: '',
+      userHint: '用户名（SSH/本地路径可留空）',
+      remoteHint: 'https://… / git@… / D:/repos/sticky-wall.git',
+      links: [],
+      note: '私有 GitLab、Gitea、SSH、本地路径都可以',
+    },
+  }
+
+  /** 从已填的远程地址猜一个预设；猜不出就当自定义。 */
+  function detectGitHost(remote) {
+    const value = String(remote || '').toLowerCase()
+    if (value === '') return 'cnb'
+    if (value.includes('cnb.cool')) return 'cnb'
+    if (value.includes('github.com')) return 'github'
+    if (value.includes('gitee.com')) return 'gitee'
+    if (value.includes('gitlab.com')) return 'gitlab'
+    if (value.includes('gitea') || value.includes('forgejo')) return 'gitea'
+    return 'custom'
+  }
+
+  /**
    * 便签纸几何：这几项必须和 CSS 里的 `.sw-note` / `.sw-lineText` 保持一致 ——
    * NOTE_W 是纸宽（决定新建/整理的网格列数），LINE_H 是行距（横线节奏），
    * PAD_TOP 是正文上内边距（横线整体下移同样的量，字才落在线上）。
@@ -345,6 +426,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-secFormRow{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .sw-secFormRow .sw-input{flex:1 1 0;min-width:0;width:auto}
 .sw-secFormRow .sw-check{flex:none;white-space:nowrap}
+.sw-secFormRow .sw-select{flex:0 0 132px;width:132px}
+.sw-hostLinks{display:flex;gap:9px;flex-wrap:wrap;align-items:center;flex:1 1 auto;min-width:0}
+.sw-hostLinks a{color:var(--dsw-alias-brand-primary);text-decoration:none;font-size:11px;white-space:nowrap}
+.sw-hostLinks a:hover{text-decoration:underline}
+.sw-hostNote{font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
 .sw-secError{font-size:11px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
 .sw-secWarn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;font-size:11px;line-height:1.6;color:var(--dsw-alias-state-error-primary)}
 .sw-infoBtn{margin-left:auto;flex:none;width:17px;height:17px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:10px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
@@ -2330,6 +2416,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const [token, setToken] = React.useState('')
     const [interval, setIntervalValue] = React.useState(typeof sync.intervalMinutes === 'number' ? String(sync.intervalMinutes) : '0')
     const [syncOnStart, setSyncOnStart] = React.useState(sync.syncOnStart === true)
+    const [host, setHost] = React.useState(() => detectGitHost(sync.remote))
     const [busy, setBusy] = React.useState('')
     const [error, setError] = React.useState('')
     const [helpOpen, setHelpOpen] = React.useState(false)
@@ -2340,7 +2427,16 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       setBranch(typeof sync.branch === 'string' ? sync.branch : 'main')
       setIntervalValue(typeof sync.intervalMinutes === 'number' ? String(sync.intervalMinutes) : '0')
       setSyncOnStart(sync.syncOnStart === true)
+      setHost(detectGitHost(sync.remote))
     }, [sync.remote, sync.userName, sync.branch, sync.intervalMinutes, sync.syncOnStart])
+
+    /** 切换托管：只改占位符和默认用户名，不覆盖用户已经填好的地址。 */
+    function chooseHost(next) {
+      const prev = GIT_HOSTS[host] || GIT_HOSTS.custom
+      const nextPreset = GIT_HOSTS[next] || GIT_HOSTS.custom
+      setHost(next)
+      setUserName((current) => (current === '' || current === prev.defaultUser ? nextPreset.defaultUser : current))
+    }
 
     if (store === null) return null
     // 需求：本机没有 git 就不用同步功能，整块不显示（而不是给一个永远点不动的按钮）
@@ -2444,6 +2540,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const last = sync.last !== null && typeof sync.last === 'object' ? sync.last : {}
     const lastError = typeof sync.lastError === 'string' ? sync.lastError : ''
     const gitShort = String(sync.gitVersion || '').replace(/^git version\s+/i, '').split(/\s+/)[0] || '已检测到'
+    const preset = GIT_HOSTS[host] || GIT_HOSTS.custom
     return React.createElement('div', { className: 'sw-sec' },
       React.createElement('div', { className: 'sw-secHead' },
         React.createElement('span', { className: 'sw-secTitle' }, '云同步（git）'),
@@ -2459,11 +2556,29 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       !encrypted ? React.createElement('p', { className: 'sw-secWarn' }, '同步要求先启用加密：仓库里不会出现明文。') : null,
       locked ? React.createElement('p', { className: 'sw-hint' }, '已锁定：先解锁再同步。') : null,
       React.createElement('div', { className: 'sw-secForm' },
+        React.createElement('div', { className: 'sw-secFormRow' },
+          React.createElement('select', {
+            className: 'sw-input sw-select',
+            value: host,
+            'aria-label': '托管服务',
+            title: '选一个托管预设；私有 GitLab / SSH / 本地路径选「自定义」',
+            disabled: busyNow,
+            onChange: (event) => chooseHost(event.target.value),
+          },
+            Object.entries(GIT_HOSTS).map(([key, item]) => React.createElement('option', { key, value: key }, item.label))),
+          React.createElement('div', { className: 'sw-hostLinks' },
+            preset.links.map((link) => React.createElement('a', {
+              key: link.url,
+              href: link.url,
+              target: '_blank',
+              rel: 'noreferrer noopener',
+            }, link.label)),
+            preset.note === undefined ? null : React.createElement('span', { className: 'sw-hostNote' }, preset.note))),
         React.createElement('input', {
           className: 'sw-input',
-          type: 'url',
+          type: 'text',
           value: remote,
-          placeholder: 'https://cnb.cool/you/sticky-wall.git',
+          placeholder: preset.remoteHint,
           'aria-label': '仓库地址',
           disabled: busyNow,
           onChange: (event) => setRemote(event.target.value),
@@ -2472,7 +2587,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
           React.createElement('input', {
             className: 'sw-input',
             value: userName,
-            placeholder: '用户名（CNB 固定 cnb）',
+            placeholder: preset.userHint,
             'aria-label': 'git 用户名',
             disabled: busyNow,
             onChange: (event) => setUserName(event.target.value),
