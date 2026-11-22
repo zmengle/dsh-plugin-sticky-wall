@@ -70,6 +70,8 @@ dsh plugin add dsh-plugin-sticky-wall
   条数、数据大小和路径。
 - **可选加密**：口令加密（AES-256-GCM + scrypt），明文 / 密文分文件，可随时锁定；
   换机器用同一口令解锁。口令不落盘，丢了不可恢复。
+- **云同步（git）**：本机有 git 时可用；仓库里只放密文，每台设备一个文件，
+  冲突保留副本。没装 git 就不显示同步面板。
 - **和模型联动**：5 个工具，说一句「把这条记到便签墙」就会真的贴上；
   模型贴来的 Markdown（`- [ ]` / `- ` / `1. `）会自动解析成复选框和列表；
   模型贴的便签 6 秒内自动出现在墙面上（面板可见时轮询）。
@@ -132,7 +134,8 @@ dsh plugin add dsh-plugin-sticky-wall
 
 ## 数据与隐私
 
-- 全部数据只存在本机（默认 `~/.dsh/sticky-wall.json`，**路径可配置**，见下），不上传、不联网。
+- 默认全部数据只在本机（`~/.dsh/sticky-wall.json`，**路径可配置**），不上传、不联网。
+  只有你主动开启「云同步」后，才会把**密文**推到你自己指定的 git 仓库。
 - **文件格式 v2**：`{ format, version, savedAt, checksum, notes }`；`checksum` 是 `notes` 的 sha256。
   老 v1 文件读到后自动升级。校验和不匹配（半截写、手改坏）时原文件改名 `.corrupt-<时间戳>` 隔离，
   **绝不当空墙覆盖**——面板里会告诉你备份路径。
@@ -168,6 +171,41 @@ dsh plugin add dsh-plugin-sticky-wall
 - **不会再自动生成明文快照**：加密后的备份/每日快照都是密文。要留明文只能显式勾「保留明文副本」。
 - 换机器：把 `sticky-wall.vault.json` 拷过去（或用「导出加密备份」），输入同一口令即可。
 
+## 云同步（git）
+
+同步是 1.11 的新能力，**前提是本机有 git**（`git --version` 能跑通）；检测不到就不显示这块面板。
+
+**先启用加密**：仓库里只放 `devices/<deviceId>.json` 这种 AES-GCM 密文信封，
+明文永远不会进仓库。
+
+支持的仓库（能 `git push` 的 HTTPS 远程都行）：
+
+| 托管 | 地址示例 | 凭据 |
+|---|---|---|
+| **CNB（推荐）** | `https://cnb.cool/分组/sticky-wall.git` | 用户名固定 `cnb` + 访问令牌（授权范围 `repo-code:rw`） |
+| GitHub | `https://github.com/用户/repo.git` | 用户名任意 + PAT（`repo` 权限） |
+| Gitee | `https://gitee.com/用户/repo.git` | 用户名 + 私人令牌 |
+| GitLab（含自建） | `https://gitlab.com/组/repo.git` | 用户名 + PAT（`write_repository`） |
+| Gitea / Forgejo | `https://主机/owner/repo.git` | 用户名 + 令牌 |
+| SSH 远程 | `git@github.com:用户/repo.git` | 本机 SSH key；令牌留空 |
+| 本地路径 | `D:/repos/sticky-wall.git`、`file:///…` | 令牌留空（主要给测试/离线盘） |
+
+不适用：只提供网页 API、不能 `git push` 的托管（例如 CNB 的公开 REST 就没有 commit 接口）；
+需要浏览器弹窗 OAuth 的登录方式——插件只走 HTTPS Basic 令牌或本机 SSH key。
+
+同步规则：
+
+- 每台设备一个 `devices/<deviceId>.json`（自己的设备 id 在 `sticky-wall.config.json`），
+  不同设备永远不写同一个文件。
+- 拉取 → 解密所有设备文件 → 按 `updatedAt` 做 LWW 合并 → 写回本地 → 写自己的文件 → commit → push。
+  push 被拒（远端有新提交）会自动拉一次再重试一次。
+- 双方都在上次同步之后改过、内容又不同 → 保留胜者，败者另存一张 `[冲突副本]`（rose 色），
+  不会静默丢；冲突副本 id 是确定性的，重复同步不会越生越多。
+- 回收站墓碑参与合并，超过 30 天清掉。
+- 频率：**仅手动（默认）/ 5 / 15 / 30 / 60 分钟**，可勾「启动时同步一次」；单飞，失败只记状态、不放大重试。
+- 令牌存在 DSH 凭据里，不写 `.git/config`、不回显；commit message 只有 `sync: <deviceId> <时间>`。
+- 不自动删远端文件；仓库变大可以 `git gc` 或重建（保留最新 `devices/`）。
+
 ## 配置：把数据放到别处
 
 默认落在 `$DSH_HOME/sticky-wall.json`（一般就是 `~/.dsh/sticky-wall.json`）。
@@ -197,6 +235,8 @@ dsh-plugin-sticky-wall/
 ├── index.js            # Host 半侧：行模型 / HTTP 端点 / 5 个模型工具（零第三方依赖）
 ├── lib/storage.js      # 存储层：v1/v2 信封、校验和、fsync、快照轮转、配置文件
 ├── lib/crypto.js       # 加密：AES-256-GCM + scrypt 信封
+├── lib/git.js          # git 执行层：探测 / clone / fetch / commit / push（不经 shell）
+├── lib/merge.js        # 多设备合并：LWW + 冲突副本（纯函数）
 ├── client.js           # Client 半侧：ModuleLoader bundle，两处 slot 注册 + 整面墙的 UI
 ├── test/host.test.mjs  # Host 自测（node test/host.test.mjs）
 └── docs/               # 截图
@@ -294,6 +334,8 @@ dsh plugin remove dsh-plugin-sticky-wall
 - 删除有回收站兜底（30 天 / 500 张），但「彻底删除」和「清空回收站」不可撤销。
 - **口令丢失 = 数据打不开**：没有找回入口；1.10 也还没有「改口令轮换」（后续版本补）。
 - 加密只保护静态文件；**模型工具仍会把便签正文发给模型**，这一点加密不改变。
+- 云同步要求本机有 git、且先把加密打开；仓库会随每次同步留下一个 commit（很小但会累积）。
+  没有「自动删远端」；改了同步口令的轮换还没做。
 - **写盘是整文件重写**：实测 50 张（94KB）一次保存往返约 3.4ms，顶到上限 500 张 + 100 张回收站（1.1MB）约 8–9ms
   （都是「轻回包」下的数字，机器不同会有出入）——够用，但再往上（几千张）就该换成增量格式或 SQLite 了。
   这也是「单文件 + 全量写」这个设计的真实上限。

@@ -24,6 +24,8 @@ mkdirSync(process.env.DSH_HOME, { recursive: true })
 
 const { createStorage, derivePaths } = await import('../lib/storage.js')
 const { encryptVault, decryptVault, newSalt } = await import('../lib/crypto.js')
+const { mergeNotes } = await import('../lib/merge.js')
+const { authUrl } = await import('../lib/git.js')
 const plugin = await import('../index.js')
 
 let passed = 0
@@ -420,6 +422,79 @@ await test('记住口令：重启后自动解锁', async () => {
   const snapshot = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
   assert.equal(snapshot.json.store.locked, false)
   assert.equal(snapshot.json.notes.length, count)
+})
+
+// ---------------------------------------------------------------------------
+// merge（纯函数；本机沙箱不让 spawn git，git 流程靠宿主实测）
+// ---------------------------------------------------------------------------
+
+console.log('merge')
+
+const note = (id, text, updatedAt, extra = {}) => ({
+  id,
+  text,
+  lines: [{ id: `l-${id}`, kind: 'text', text, done: false }],
+  color: 'yellow',
+  pinned: false,
+  z: 1,
+  trashed: false,
+  deletedAt: null,
+  createdAt: 1,
+  updatedAt,
+  ...extra,
+})
+
+await test('远端更新的便签在合并时胜出', () => {
+  const local = [note('n-1', '本地旧', 100)]
+  const remote = [{ deviceId: 'dev-b', notes: [note('n-1', '远端新', 200)] }]
+  const merged = mergeNotes(local, remote, { lastSyncAt: 0 })
+  assert.equal(merged.notes.length, 1)
+  assert.equal(merged.notes[0].text, '远端新')
+  assert.equal(merged.updated, 1)
+})
+
+await test('双方都在上次同步后改过 → 保留胜者 + 生成 [冲突副本]', () => {
+  const local = [note('n-1', '本地改', 300)]
+  const remote = [{ deviceId: 'dev-b', notes: [note('n-1', '远端改', 200)] }]
+  const merged = mergeNotes(local, remote, { lastSyncAt: 150, deviceId: 'dev-a' })
+  assert.equal(merged.conflicts, 1)
+  const main = merged.notes.find((n) => n.id === 'n-1')
+  const copy = merged.notes.find((n) => n.conflictOf === 'n-1')
+  assert.equal(main.text, '本地改')
+  assert.ok(copy !== undefined)
+  assert.equal(copy.color, 'rose')
+  assert.ok(copy.text.startsWith('[冲突副本]'))
+  assert.ok(copy.text.includes('远端改'))
+})
+
+await test('冲突副本 id 确定：重复合并不会越生越多', () => {
+  const local = [note('n-1', '本地改', 300)]
+  const remote = [{ deviceId: 'dev-b', notes: [note('n-1', '远端改', 200)] }]
+  const first = mergeNotes(local, remote, { lastSyncAt: 150 })
+  const second = mergeNotes(first.notes, remote, { lastSyncAt: 150 })
+  assert.equal(second.conflicts, 0)
+  assert.equal(second.notes.filter((n) => n.conflictOf === 'n-1').length, 1)
+})
+
+await test('时间戳相同但内容不同：出冲突副本，不让任何一方单方面赢', () => {
+  const local = [note('n-1', 'A', 300)]
+  const remote = [{ deviceId: 'dev-b', notes: [note('n-1', 'B', 300)] }]
+  const merged = mergeNotes(local, remote, { lastSyncAt: 0 })
+  assert.equal(merged.conflicts, 1)
+  assert.equal(merged.notes.find((n) => n.conflictOf === 'n-1').text.includes('B'), true)
+})
+
+await test('超过 30 天的墓碑在合并后清掉', () => {
+  const old = Date.now() - 31 * 24 * 3600 * 1000
+  const local = [note('n-1', '删掉的', 100, { trashed: true, deletedAt: old })]
+  const merged = mergeNotes(local, [], {})
+  assert.equal(merged.notes.length, 0)
+})
+
+await test('authUrl：https 拼令牌，本地路径/SSH 原样', () => {
+  assert.equal(authUrl('https://cnb.cool/a/b.git', 'cnb', 'tok en'), 'https://cnb:tok%20en@cnb.cool/a/b.git')
+  assert.equal(authUrl('D:/repos/remote.git', 'cnb', 'token'), 'D:/repos/remote.git')
+  assert.equal(authUrl('git@github.com:a/b.git', 'cnb', 'token'), 'git@github.com:a/b.git')
 })
 
 // ---------------------------------------------------------------------------

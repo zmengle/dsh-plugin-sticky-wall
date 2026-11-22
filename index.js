@@ -16,9 +16,11 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createStorage, resolveStorePath } from './lib/storage.js'
 import { KDF_DEFAULTS, decryptVault, deriveKey, encryptVault, isEncryptedEnvelope, newSalt } from './lib/crypto.js'
+import { createGit } from './lib/git.js'
+import { mergeNotes } from './lib/merge.js'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.10.0'
+const PACKAGE_VERSION = '1.11.0'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
@@ -284,8 +286,11 @@ export function apply(ctx, config) {
   let vaultKey = null
   let vaultSalt = ''
   let vaultKdf = null
+  /** 解锁后的口令（只在内存里）：同步时要解密「其它设备」的文件，它们的 salt 各不相同。 */
+  let vaultPassphrase = ''
   /** 凭据服务里的引用名（口令模式；只有用户明确「记住」才写）。 */
   const PASSPHRASE_REF = 'DSH_STICKY_WALL_PASSPHRASE'
+  const GIT_TOKEN_REF = 'DSH_STICKY_WALL_GIT_TOKEN'
   let writeChain = Promise.resolve()
 
   /** 取凭据服务（可选依赖；宿主没有就返回 undefined）。 */
@@ -408,6 +413,7 @@ export function apply(ctx, config) {
     notes = normalizeLoadedList(decoded.notes)
     vaultKey = decoded.key
     vaultSalt = decoded.salt
+    vaultPassphrase = passphrase
     const params = result.envelope?.crypto?.kdfParams ?? {}
     vaultKdf = {
       N: Number(params.N) || KDF_DEFAULTS.N,
@@ -427,6 +433,7 @@ export function apply(ctx, config) {
     vaultKey = null
     vaultSalt = ''
     vaultKdf = null
+    vaultPassphrase = ''
     notes = []
     locked = true
     lockReason = '便签数据已加密：请输入口令解锁'
@@ -466,6 +473,7 @@ export function apply(ctx, config) {
     vaultKey = key
     vaultSalt = salt
     vaultKdf = { ...KDF_DEFAULTS }
+    vaultPassphrase = passphrase
     locked = false
     lockReason = ''
 
@@ -499,8 +507,224 @@ export function apply(ctx, config) {
     vaultKey = null
     vaultSalt = ''
     vaultKdf = null
+    vaultPassphrase = ''
     if (storage.getConfig().rememberPassphrase === true) await forgetPassphrase()
     return {}
+  }
+
+  // -------------------------------------------------------------------------
+  // 云同步：git（每设备一个文件；仓库里只放密文）
+  // -------------------------------------------------------------------------
+
+  const git = createGit()
+  const repoDir = join(home, 'sticky-wall-repo')
+  /** undefined/字符串/null 由 createGit 管；这里只缓存探测结果给 UI。 */
+  let gitInfo = { checked: false, version: null }
+  let gitTokenPresent = false
+  let syncTimer = null
+  let syncing = false
+  let syncLast = { at: 0, devices: 0, added: 0, updated: 0, conflicts: 0, pushed: false, errors: [] }
+
+  async function readGitToken() {
+    const service = credentialsService()
+    if (service === undefined || service === null || typeof service.resolve !== 'function') return ''
+    try {
+      const found = await service.resolve(GIT_TOKEN_REF)
+      return typeof found?.value === 'string' ? found.value : ''
+    } catch {
+      return ''
+    }
+  }
+
+  async function writeGitToken(value) {
+    const service = credentialsService()
+    if (service === undefined || service === null) throw new Error('当前宿主没有凭据服务，无法保存 git 令牌')
+    if (value === '') {
+      if (typeof service.unset === 'function') await service.unset(GIT_TOKEN_REF)
+      gitTokenPresent = false
+      return
+    }
+    if (typeof service.set !== 'function') throw new Error('当前宿主凭据服务不可写')
+    await service.set(GIT_TOKEN_REF, value)
+    gitTokenPresent = true
+  }
+
+  const gitReady = (async () => {
+    const version = await git.version()
+    gitInfo = { checked: true, version }
+    if (version !== null) {
+      gitTokenPresent = (await readGitToken()) !== ''
+    }
+    return gitInfo
+  })()
+
+  /** 给 UI 的同步状态（永远不含令牌/口令）。 */
+  function syncStatus() {
+    const conf = storage.getConfig().sync
+    return {
+      enabled: conf.enabled,
+      remote: conf.remote,
+      userName: conf.userName,
+      branch: conf.branch,
+      intervalMinutes: conf.intervalMinutes,
+      syncOnStart: conf.syncOnStart,
+      lastSyncAt: conf.lastSyncAt,
+      lastError: conf.lastError,
+      lastCommit: conf.lastCommit,
+      available: gitInfo.version !== null,
+      checking: gitInfo.checked !== true,
+      gitVersion: gitInfo.version || '',
+      tokenConfigured: gitTokenPresent,
+      credentialsAvailable: credentialsService() !== undefined && credentialsService() !== null,
+      syncing,
+      last: syncLast,
+      encrypted: storage.getConfig().active === 'vault',
+      locked,
+    }
+  }
+
+  function requireSyncReady() {
+    const conf = storage.getConfig().sync
+    if (gitInfo.checked !== true) throw new Error('正在检测本机 git，请稍后再试')
+    if (gitInfo.version === null) throw new Error('未检测到 git：请先安装 Git，同步才可用')
+    if (conf.remote === '') throw new Error('请先填写仓库地址')
+    if (storage.getConfig().active !== 'vault') throw new Error('同步只支持加密数据：先在「数据保护」里启用加密')
+    if (locked || vaultKey === null || vaultPassphrase === '') throw new Error('请先解锁再同步')
+    return conf
+  }
+
+  /** 拉远端 → 解密各设备文件 → LWW 合并 → 写回本地。 */
+  async function pullAndMerge(conf, token) {
+    const empty = await git.fetchReset({
+      repoDir,
+      remote: conf.remote,
+      userName: conf.userName,
+      token,
+      branch: conf.branch,
+    })
+    const files = empty ? [] : git.readDevices(repoDir)
+    const remoteSets = []
+    const errors = []
+    for (const file of files) {
+      // 自己那条以本机为准：拉回来反而可能把本机「彻底删除」的东西复活
+      if (file.deviceId === storage.deviceId()) continue
+      try {
+        const envelope = JSON.parse(file.text)
+        if (!isEncryptedEnvelope(envelope)) {
+          errors.push(`${file.name}: 不是加密信封`)
+          continue
+        }
+        const decoded = decryptVault(envelope, vaultPassphrase)
+        remoteSets.push({ deviceId: file.deviceId, notes: decoded.notes })
+      } catch (error) {
+        errors.push(`${file.name}: ${error?.message || String(error)}`)
+      }
+    }
+    const merged = mergeNotes(notes, remoteSets, {
+      lastSyncAt: conf.lastSyncAt,
+      now: Date.now(),
+      deviceId: storage.deviceId(),
+    })
+    notes = merged.notes
+    await persist('sync')
+    await writeChain
+    return { merged, devices: remoteSets.length, errors }
+  }
+
+  /** 写自己的设备文件 → commit → push。 */
+  async function writeAndPush(conf, token) {
+    const envelope = encryptVault({
+      notes,
+      deviceId: storage.deviceId(),
+      key: vaultKey,
+      salt: vaultSalt,
+      kdfParams: vaultKdf,
+    })
+    git.writeDevice(repoDir, storage.deviceId(), envelope)
+    if (!(await git.hasChanges(repoDir))) return { pushed: false, commit: conf.lastCommit }
+    await git.commit(repoDir, `sync: ${storage.deviceId()} ${new Date().toISOString()}`)
+    await git.push({ repoDir, remote: conf.remote, userName: conf.userName, token, branch: conf.branch })
+    return { pushed: true, commit: await git.head(repoDir) }
+  }
+
+  /**
+   * 同步一次。并发时拒绝；push 被拒（远端有新提交）自动拉一次再重试一次。
+   * @param {{ force?: boolean }} [options]
+   */
+  async function syncNow(options = {}) {
+    if (syncing) throw new Error('同步正在进行中')
+    const conf = requireSyncReady()
+    if (conf.enabled !== true && options.force !== true) throw new Error('同步未启用')
+    const token = await readGitToken()
+    syncing = true
+    try {
+      await git.ensureRepo({ repoDir, remote: conf.remote, userName: conf.userName, token })
+      let pulled = await pullAndMerge(conf, token)
+      let pushed
+      try {
+        pushed = await writeAndPush(conf, token)
+      } catch (error) {
+        if (error?.code !== 'E_GIT_PUSH_REJECTED') throw error
+        pulled = await pullAndMerge(conf, token)
+        pushed = await writeAndPush(conf, token)
+      }
+      const at = Date.now()
+      storage.patchConfig({ sync: { lastSyncAt: at, lastError: '', lastCommit: pushed.commit || '' } })
+      syncLast = {
+        at,
+        devices: pulled.devices + 1,
+        added: pulled.merged.added,
+        updated: pulled.merged.updated,
+        conflicts: pulled.merged.conflicts,
+        pushed: pushed.pushed === true,
+        errors: pulled.errors,
+      }
+      return syncLast
+    } catch (error) {
+      storage.patchConfig({ sync: { lastError: String(error?.message || error).slice(0, 300) } })
+      throw error
+    } finally {
+      syncing = false
+    }
+  }
+
+  function scheduleSync() {
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+    const conf = storage.getConfig().sync
+    if (conf.enabled !== true || conf.intervalMinutes < 5) return
+    syncTimer = setTimeout(async () => {
+      syncTimer = null
+      try {
+        if (locked !== true && storage.getConfig().active === 'vault' && gitInfo.version !== null) await syncNow()
+      } catch (error) {
+        console.error('[dsh-plugin-sticky-wall] 自动同步失败：', error?.message || String(error))
+      }
+      scheduleSync()
+    }, conf.intervalMinutes * 60_000)
+    if (typeof syncTimer.unref === 'function') syncTimer.unref()
+  }
+
+  void gitReady.then(() => {
+    scheduleSync()
+    const conf = storage.getConfig().sync
+    if (conf.enabled === true && conf.syncOnStart === true) {
+      setTimeout(() => {
+        if (locked !== true) syncNow().catch((error) => console.error('[dsh-plugin-sticky-wall] 启动同步失败：', error?.message || String(error)))
+      }, 2500)
+    }
+  })
+
+  async function testSync(overrides = {}) {
+    const conf = storage.getConfig().sync
+    const remote = typeof overrides.remote === 'string' && overrides.remote.trim() !== '' ? overrides.remote.trim() : conf.remote
+    const userName = typeof overrides.userName === 'string' && overrides.userName.trim() !== '' ? overrides.userName.trim() : conf.userName
+    const token = typeof overrides.token === 'string' && overrides.token !== '' ? overrides.token : await readGitToken()
+    if (gitInfo.checked !== true) await gitReady
+    if (gitInfo.version === null) throw new Error('未检测到 git：请先安装 Git')
+    return git.test({ remote, userName, token })
   }
 
   // 启动时如果有「记住的口令」，异步自动解锁（不阻塞 apply）
@@ -656,6 +880,7 @@ export function apply(ctx, config) {
         rememberPassphrase: info.rememberPassphrase,
         credentialsAvailable: credentialsService() !== undefined && credentialsService() !== null,
         files: info.files,
+        sync: syncStatus(),
       },
     }
   }
@@ -887,8 +1112,113 @@ export function apply(ctx, config) {
           return
         }
 
-        if (action === '/export/encrypted') {
-          const passphrase = typeof body?.passphrase === 'string' ? body.passphrase : ''
+        // ---- 云同步（git） ----
+
+        if (action === '/sync/test') {
+          try {
+            const result = await testSync(body ?? {})
+            sendJson(res, 200, Object.assign({ ok: true, git: { available: true, version: gitInfo.version } }, result))
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+          }
+          return
+        }
+
+        if (action === '/sync/config') {
+          const current = storage.getConfig().sync
+          const patch = {}
+          if (typeof body?.remote === 'string') {
+            const remote = body.remote.trim()
+            if (remote !== '' && !/^(https?:\/\/|ssh:\/\/|git@|file:\/\/|[A-Za-z]:[\\/]|\/)/.test(remote)) {
+              sendJson(res, 400, { ok: false, error: '仓库地址看起来不合法（支持 https:// / ssh:// / git@ / file:// 或绝对路径）' })
+              return
+            }
+            patch.remote = remote
+          }
+          if (typeof body?.userName === 'string') {
+            const userName = body.userName.trim()
+            if (!/^[A-Za-z0-9._-]{1,60}$/.test(userName)) {
+              sendJson(res, 400, { ok: false, error: '用户名不合法（CNB 固定填 cnb）' })
+              return
+            }
+            patch.userName = userName
+          }
+          if (typeof body?.branch === 'string') {
+            const branch = body.branch.trim()
+            if (!/^[A-Za-z0-9._\/-]{1,100}$/.test(branch)) {
+              sendJson(res, 400, { ok: false, error: '分支名不合法' })
+              return
+            }
+            patch.branch = branch
+          }
+          if (typeof body?.intervalMinutes === 'number') {
+            if (![0, 5, 15, 30, 60].includes(body.intervalMinutes)) {
+              sendJson(res, 400, { ok: false, error: '同步频率只能是 0/5/15/30/60 分钟' })
+              return
+            }
+            patch.intervalMinutes = body.intervalMinutes
+          }
+          if (typeof body?.syncOnStart === 'boolean') patch.syncOnStart = body.syncOnStart
+          if (typeof body?.enabled === 'boolean') patch.enabled = body.enabled
+
+          const next = { ...current, ...patch }
+          if (next.enabled === true) {
+            if (next.remote === '') {
+              sendJson(res, 400, { ok: false, error: '启用同步前请先填仓库地址' })
+              return
+            }
+            if (storage.getConfig().active !== 'vault' || locked) {
+              sendJson(res, 400, { ok: false, error: '同步只支持加密数据：先启用并解锁加密' })
+              return
+            }
+            await gitReady
+            if (gitInfo.version === null) {
+              sendJson(res, 400, { ok: false, error: '未检测到 git：请先安装 Git' })
+              return
+            }
+            const tokenForTest = typeof body?.token === 'string' && body.token !== '' ? body.token : await readGitToken()
+            try {
+              await git.test({ remote: next.remote, userName: next.userName, token: tokenForTest })
+            } catch (error) {
+              sendJson(res, 400, { ok: false, error: '连接测试失败：' + (error?.message || String(error)) })
+              return
+            }
+          }
+
+          // 令牌最后写：连接测试通过才落库
+          if (typeof body?.token === 'string' && body.token !== '') {
+            try {
+              await writeGitToken(body.token)
+            } catch (error) {
+              sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+              return
+            }
+          }
+          if (body?.clearToken === true) await writeGitToken('')
+
+          storage.patchConfig({ sync: patch })
+          scheduleSync()
+          sendJson(res, 200, Object.assign({ ok: true }, snapshotBody()))
+          return
+        }
+
+        if (action === '/sync/now') {
+          try {
+            const last = await syncNow({ force: body?.force === true })
+            sendJson(res, 200, Object.assign({ ok: true, last }, snapshotBody()))
+          } catch (error) {
+            sendJson(res, 400, { ok: false, error: error?.message || String(error) })
+          }
+          return
+        }
+
+        if (action === '/sync/clear-token') {
+          await writeGitToken('')
+          sendJson(res, 200, Object.assign({ ok: true }, snapshotBody()))
+          return
+        }
+
+        if (action === '/export/encrypted') {          const passphrase = typeof body?.passphrase === 'string' ? body.passphrase : ''
           if (passphrase.length < 8) {
             sendJson(res, 400, { ok: false, error: '导出用的口令至少 8 位' })
             return

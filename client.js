@@ -1967,6 +1967,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     return (n / 1024 / 1024).toFixed(1) + ' MB'
   }
 
+  /** 时间戳 → 「11-22 17:20」，同步状态用。 */
+  function formatTime(ms) {
+    const value = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : 0
+    if (value === 0) return '—'
+    const d = new Date(value)
+    const pad = (n) => String(n).padStart(2, '0')
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  }
+
   // -------------------------------------------------------------------------
   // 加密：解锁屏 + 数据保护设置
   // -------------------------------------------------------------------------
@@ -2285,6 +2294,218 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             }, '启用加密')))
   }
 
+  /** 设置面板里的「云同步（git）」区：检测到本机 git 才显示。 */
+  function SyncSection() {
+    const wall = useWall()
+    const store = wall.store
+    const sync = store !== null && store.sync !== null && typeof store.sync === 'object' ? store.sync : {}
+    const [remote, setRemote] = React.useState(typeof sync.remote === 'string' ? sync.remote : '')
+    const [userName, setUserName] = React.useState(typeof sync.userName === 'string' ? sync.userName : 'cnb')
+    const [branch, setBranch] = React.useState(typeof sync.branch === 'string' ? sync.branch : 'main')
+    const [token, setToken] = React.useState('')
+    const [interval, setIntervalValue] = React.useState(typeof sync.intervalMinutes === 'number' ? String(sync.intervalMinutes) : '0')
+    const [syncOnStart, setSyncOnStart] = React.useState(sync.syncOnStart === true)
+    const [busy, setBusy] = React.useState('')
+    const [error, setError] = React.useState('')
+
+    React.useEffect(() => {
+      setRemote(typeof sync.remote === 'string' ? sync.remote : '')
+      setUserName(typeof sync.userName === 'string' ? sync.userName : 'cnb')
+      setBranch(typeof sync.branch === 'string' ? sync.branch : 'main')
+      setIntervalValue(typeof sync.intervalMinutes === 'number' ? String(sync.intervalMinutes) : '0')
+      setSyncOnStart(sync.syncOnStart === true)
+    }, [sync.remote, sync.userName, sync.branch, sync.intervalMinutes, sync.syncOnStart])
+
+    if (store === null) return null
+    // 需求：本机没有 git 就不用同步功能，整块不显示（而不是给一个永远点不动的按钮）
+    if (sync.checking === true || sync.available !== true) return null
+
+    const encrypted = store.encrypted === true
+    const locked = store.locked === true
+    const enabled = sync.enabled === true
+    const busyNow = busy !== ''
+
+    async function save() {
+      if (!encrypted) { setError('同步只上传密文：先在「数据保护」里启用加密'); return }
+      if (locked) { setError('先解锁再同步'); return }
+      if (remote.trim() === '') { setError('请填写仓库地址'); return }
+      setBusy('save')
+      setError('')
+      try {
+        const payload = {
+          enabled: true,
+          remote: remote.trim(),
+          userName: userName.trim() || 'cnb',
+          branch: branch.trim() || 'main',
+          intervalMinutes: Number(interval),
+          syncOnStart,
+        }
+        if (token !== '') payload.token = token
+        await rpc('/sync/config', payload)
+        setToken('')
+        await load(true, true)
+        notify('同步已启用', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function disable() {
+      setBusy('disable')
+      setError('')
+      try {
+        await rpc('/sync/config', { enabled: false })
+        await load(true, true)
+        notify('已关闭同步', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function test() {
+      if (remote.trim() === '') { setError('请填写仓库地址'); return }
+      setBusy('test')
+      setError('')
+      try {
+        const payload = { remote: remote.trim(), userName: userName.trim() || 'cnb' }
+        if (token !== '') payload.token = token
+        const result = await rpc('/sync/test', payload)
+        const branches = Array.isArray(result.branches) ? result.branches : []
+        notify(result.empty === true
+          ? '连接成功：空仓库（首次同步会创建分支）'
+          : '连接成功：远端分支 ' + branches.join(', '), 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function runSync() {
+      setBusy('sync')
+      setError('')
+      try {
+        const result = await rpc('/sync/now', {})
+        await load(true, true)
+        const last = result.last !== null && typeof result.last === 'object' ? result.last : {}
+        notify(`同步完成：新增 ${last.added || 0} / 更新 ${last.updated || 0} / 冲突 ${last.conflicts || 0}`, 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    async function clearToken() {
+      setBusy('token')
+      setError('')
+      try {
+        await rpc('/sync/clear-token', {})
+        setToken('')
+        await load(true, true)
+        notify('已清除 git 令牌', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy('')
+      }
+    }
+
+    const last = sync.last !== null && typeof sync.last === 'object' ? sync.last : {}
+    const lastError = typeof sync.lastError === 'string' ? sync.lastError : ''
+    return React.createElement('div', { className: 'sw-sec' },
+      React.createElement('div', { className: 'sw-secHead' },
+        React.createElement('span', { className: 'sw-secTitle' }, '云同步（git）'),
+        React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(enabled) }, enabled ? '已启用' : '未启用')),
+      React.createElement('p', { className: 'sw-hint' },
+        '仓库里只放密文，每台设备一个文件；按 updatedAt 合并，冲突会保留副本。',
+        ' 支持 CNB / GitHub / Gitee / GitLab 等任意 HTTPS git 仓库。',
+        ' 本机 git：', React.createElement('code', { className: 'sw-pathCode' }, sync.gitVersion || '已检测到')),
+      !encrypted ? React.createElement('p', { className: 'sw-secWarn' }, '同步要求先启用加密：仓库里不会出现明文。') : null,
+      locked ? React.createElement('p', { className: 'sw-hint' }, '已锁定：先解锁再同步。') : null,
+      React.createElement('div', { className: 'sw-secForm' },
+        React.createElement('input', {
+          className: 'sw-input',
+          type: 'url',
+          value: remote,
+          placeholder: 'https://cnb.cool/you/sticky-wall.git',
+          'aria-label': '仓库地址',
+          disabled: busyNow,
+          onChange: (event) => setRemote(event.target.value),
+        }),
+        React.createElement('div', { className: 'sw-secFormRow' },
+          React.createElement('input', {
+            className: 'sw-input',
+            value: userName,
+            placeholder: '用户名（CNB 固定 cnb）',
+            'aria-label': 'git 用户名',
+            disabled: busyNow,
+            onChange: (event) => setUserName(event.target.value),
+          }),
+          React.createElement('input', {
+            className: 'sw-input',
+            value: branch,
+            placeholder: '分支（默认 main）',
+            'aria-label': '分支',
+            disabled: busyNow,
+            onChange: (event) => setBranch(event.target.value),
+          })),
+        React.createElement('input', {
+          className: 'sw-input',
+          type: 'password',
+          value: token,
+          placeholder: sync.tokenConfigured === true ? '令牌已保存（留空不改）' : '访问令牌（HTTPS 私有仓库需要）',
+          'aria-label': 'git 访问令牌',
+          autoComplete: 'off',
+          disabled: busyNow,
+          onChange: (event) => setToken(event.target.value),
+        }),
+        React.createElement('div', { className: 'sw-secFormRow' },
+          React.createElement('select', {
+            className: 'sw-input',
+            value: interval,
+            'aria-label': '同步频率',
+            disabled: busyNow,
+            onChange: (event) => setIntervalValue(event.target.value),
+          },
+            React.createElement('option', { value: '0' }, '仅手动'),
+            React.createElement('option', { value: '5' }, '每 5 分钟'),
+            React.createElement('option', { value: '15' }, '每 15 分钟'),
+            React.createElement('option', { value: '30' }, '每 30 分钟'),
+            React.createElement('option', { value: '60' }, '每 60 分钟')),
+          React.createElement('label', { className: 'sw-check' },
+            React.createElement('input', {
+              type: 'checkbox',
+              checked: syncOnStart,
+              disabled: busyNow,
+              onChange: (event) => setSyncOnStart(event.target.checked),
+            }),
+            '启动时同步一次')),
+        sync.tokenConfigured === true ? React.createElement('div', { className: 'sw-secFormRow' },
+          React.createElement('span', { className: 'sw-hint' }, '令牌已保存在 DSH 凭据里。'),
+          React.createElement('button', {
+            type: 'button',
+            className: 'sw-miniBtn',
+            disabled: busyNow,
+            onClick: clearToken,
+          }, '清除令牌')) : null,
+        error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error),
+        React.createElement('div', { className: 'sw-secActions' },
+          React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow, onClick: test }, '测试连接'),
+          React.createElement('button', { type: 'button', className: 'sw-btn sw-btn--primary', disabled: busyNow || !encrypted || locked, onClick: save }, '保存并启用'),
+          React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow || !enabled || locked, onClick: runSync }, busy === 'sync' ? '同步中…' : '立即同步'),
+          enabled ? React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow, onClick: disable }, '关闭同步') : null)),
+      React.createElement('p', { className: 'sw-hint' },
+        '上次同步：', formatTime(sync.lastSyncAt),
+        ' · 设备 ', last.devices || 0,
+        sync.lastCommit === '' || sync.lastCommit === undefined ? '' : ' · 提交 ' + String(sync.lastCommit).slice(0, 7)),
+      lastError === '' ? null : React.createElement('p', { className: 'sw-secWarn' }, '上次错误：' + lastError))
+  }
+
   function SettingsPanel() {
     const wall = useWall()
     const store = wall.store
@@ -2383,7 +2604,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
               className: 'sw-miniBtn',
               onClick: () => setState({ importPending: null, importArmed: false, importPassphrase: '' }),
             }, '取消'))),
-        React.createElement(SecuritySection, null)))
+        React.createElement(SecuritySection, null),
+        React.createElement(SyncSection, null)))
   }
 
   // -------------------------------------------------------------------------
