@@ -291,12 +291,12 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-trashFoot .sw-btn{width:100%;justify-content:center;height:28px}
 /* 设置面板：挂在工具栏右下方，遮罩只负责「点外面关掉」 */
 .sw-settingsScrim{position:absolute;inset:0;z-index:46500;background:transparent}
-.sw-settings{position:absolute;top:54px;right:14px;z-index:47000;width:min(300px,calc(100% - 28px));display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 40px -14px rgba(0,0,0,.4);overflow:hidden;animation:sw-settings-in .14s ease-out}
+.sw-settings{position:absolute;top:54px;right:14px;z-index:47000;width:min(340px,calc(100% - 28px));max-height:calc(100% - 68px);display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:0 18px 40px -14px rgba(0,0,0,.4);overflow:hidden;animation:sw-settings-in .14s ease-out}
 @keyframes sw-settings-in{from{transform:translateY(-6px);opacity:.4}to{transform:none;opacity:1}}
 .sw-settingsHead{flex:none;display:flex;align-items:center;gap:8px;padding:10px 8px 8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .sw-settingsTitle{font-size:13px;font-weight:600;letter-spacing:.02em}
 .sw-settingsVersion{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.sw-settingsBody{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px}
+.sw-settingsBody{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;min-height:0;overflow-y:auto}
 .sw-kv{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
 .sw-kv b{color:var(--dsw-alias-label-primary);font-weight:600;font-variant-numeric:tabular-nums}
 .sw-pathRow{display:flex;align-items:center;gap:6px}
@@ -338,11 +338,13 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-secTag{flex:none;font-size:10px;padding:2px 5px;border-radius:5px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,transparent);color:var(--dsw-alias-brand-primary)}
 .sw-secBody{display:flex;flex-direction:column;gap:9px}
 .sw-secActions{display:flex;gap:8px;flex-wrap:wrap}
-.sw-secActions .sw-btn{height:27px;padding:0 11px;font-size:11.5px}
+.sw-secActions .sw-btn{height:27px;padding:0 11px;font-size:11.5px;flex:none}
+.sw-secBody>.sw-btn{align-self:flex-start}
 .sw-secForm{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border-radius:9px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base)}
 .sw-secFormLabel{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
-.sw-secFormRow{display:flex;gap:7px}
-.sw-secFormRow .sw-input{flex:1 1 auto}
+.sw-secFormRow{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.sw-secFormRow .sw-input{flex:1 1 0;min-width:0;width:auto}
+.sw-secFormRow .sw-check{flex:none;white-space:nowrap}
 .sw-secError{font-size:11px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
 .sw-secWarn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;font-size:11px;line-height:1.6;color:var(--dsw-alias-state-error-primary)}
 .sw-foot{flex:none;display:flex;align-items:center;gap:10px;padding:7px 18px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;letter-spacing:.01em;color:var(--dsw-alias-label-secondary)}
