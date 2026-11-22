@@ -347,6 +347,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-secFormRow .sw-check{flex:none;white-space:nowrap}
 .sw-secError{font-size:11px;line-height:1.5;color:var(--dsw-alias-state-error-primary)}
 .sw-secWarn{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;font-size:11px;line-height:1.6;color:var(--dsw-alias-state-error-primary)}
+.sw-infoBtn{margin-left:auto;flex:none;width:17px;height:17px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:10px;line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.sw-infoBtn:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l3)}
+.sw-infoBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.sw-infoBox{display:flex;flex-direction:column;gap:5px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);font-size:11px;line-height:1.7;color:var(--dsw-alias-label-secondary)}
+.sw-infoBox p{margin:0}
 .sw-foot{flex:none;display:flex;align-items:center;gap:10px;padding:7px 18px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;letter-spacing:.01em;color:var(--dsw-alias-label-secondary)}
 .sw-foot-tip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sw-foot .sw-spacer{flex:1 1 8px}
@@ -1978,6 +1983,18 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
+  /** 设置面板里的小「?」：点开看功能详情，默认只显示一两行，保持面板清爽。 */
+  function infoButton(open, onToggle) {
+    return React.createElement('button', {
+      type: 'button',
+      className: 'sw-infoBtn',
+      title: '功能说明',
+      'aria-label': '功能说明',
+      'aria-expanded': String(open),
+      onClick: onToggle,
+    }, '?')
+  }
+
   // -------------------------------------------------------------------------
   // 加密：解锁屏 + 数据保护设置
   // -------------------------------------------------------------------------
@@ -2059,6 +2076,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const [exportPassphrase, setExportPassphrase] = React.useState('')
     const [busy, setBusy] = React.useState('')
     const [error, setError] = React.useState('')
+    const [helpOpen, setHelpOpen] = React.useState(false)
 
     if (store === null) return null
     const files = store.files !== null && typeof store.files === 'object' ? store.files : {}
@@ -2179,10 +2197,16 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 
     const header = React.createElement('div', { className: 'sw-secHead' },
       React.createElement('span', { className: 'sw-secTitle' }, '数据保护'),
-      React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(encrypted) }, encrypted ? '已加密' : '明文'))
+      React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(encrypted) }, encrypted ? '已加密' : '明文'),
+      infoButton(helpOpen, () => setHelpOpen(!helpOpen)))
+
+    const help = helpOpen ? React.createElement('div', { className: 'sw-infoBox' },
+      React.createElement('p', null, '明文文件：sticky-wall.json；密文文件：sticky-wall.vault.json。active 决定读哪个，两份可并存、可单独删除。'),
+      React.createElement('p', null, '加密用 AES-256-GCM + scrypt；口令不落盘、没有找回入口。启用后不再自动生成明文快照。'),
+      React.createElement('p', null, '「记住口令」会写进 DSH 凭据（~/.dsh/.credentials.yaml 是明文），默认关闭。')) : null
 
     if (locked) {
-      return React.createElement('div', { className: 'sw-sec' }, header,
+      return React.createElement('div', { className: 'sw-sec' }, header, help,
         React.createElement('p', { className: 'sw-hint' }, '已锁定：解锁后才能修改加密设置。'),
         React.createElement('div', { className: 'sw-secRow' },
           fileRow('明文文件', files.plain, store.mode === 'plain'),
@@ -2190,14 +2214,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     }
 
     return React.createElement('div', { className: 'sw-sec' },
-      header,
+      header, help,
       React.createElement('div', { className: 'sw-secRow' },
         fileRow('明文文件', files.plain, store.mode === 'plain'),
         fileRow('密文文件', files.vault, store.mode === 'vault')),
       encrypted
         ? React.createElement('div', { className: 'sw-secBody' },
           React.createElement('p', { className: 'sw-hint' },
-            'AES-256-GCM + scrypt。口令不落盘；换机器用同一口令解锁。',
+            'AES-256-GCM · 口令不落盘。',
             store.rememberPassphrase === true ? ' 当前记住了本机口令。' : ''),
           files.plain !== null && typeof files.plain === 'object' && files.plain.exists === true
             ? React.createElement('p', { className: 'sw-secWarn' }, '明文副本还在磁盘上：1.8 会读它，并且它绕过加密。',
@@ -2238,8 +2262,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
               React.createElement('button', { type: 'submit', className: 'sw-btn', disabled: busy !== '' }, '导出')),
             error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error)))
         : React.createElement('div', { className: 'sw-secBody' },
-          React.createElement('p', { className: 'sw-hint' },
-            '当前数据是明文 JSON。启用后本机文件变成密文；口令丢失不可恢复，也不会再自动生成明文快照。'),
+          React.createElement('p', { className: 'sw-hint' }, '当前是明文 JSON。'),
           files.vault !== null && typeof files.vault === 'object' && files.vault.exists === true
             ? React.createElement('p', { className: 'sw-secWarn' }, '磁盘上还有一份密文副本（不是当前数据）。',
               React.createElement('button', {
@@ -2309,6 +2332,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const [syncOnStart, setSyncOnStart] = React.useState(sync.syncOnStart === true)
     const [busy, setBusy] = React.useState('')
     const [error, setError] = React.useState('')
+    const [helpOpen, setHelpOpen] = React.useState(false)
 
     React.useEffect(() => {
       setRemote(typeof sync.remote === 'string' ? sync.remote : '')
@@ -2419,14 +2443,19 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 
     const last = sync.last !== null && typeof sync.last === 'object' ? sync.last : {}
     const lastError = typeof sync.lastError === 'string' ? sync.lastError : ''
+    const gitShort = String(sync.gitVersion || '').replace(/^git version\s+/i, '').split(/\s+/)[0] || '已检测到'
     return React.createElement('div', { className: 'sw-sec' },
       React.createElement('div', { className: 'sw-secHead' },
         React.createElement('span', { className: 'sw-secTitle' }, '云同步（git）'),
-        React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(enabled) }, enabled ? '已启用' : '未启用')),
+        React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(enabled) }, enabled ? '已启用' : '未启用'),
+        infoButton(helpOpen, () => setHelpOpen(!helpOpen))),
       React.createElement('p', { className: 'sw-hint' },
-        '仓库里只放密文，每台设备一个文件；按 updatedAt 合并，冲突会保留副本。',
-        ' 支持 CNB / GitHub / Gitee / GitLab 等任意 HTTPS git 仓库。',
-        ' 本机 git：', React.createElement('code', { className: 'sw-pathCode' }, sync.gitVersion || '已检测到')),
+        '仓库只放密文；每台设备一个文件。',
+        ' 本机 git ', React.createElement('code', { className: 'sw-pathCode', title: sync.gitVersion || '' }, gitShort)),
+      helpOpen ? React.createElement('div', { className: 'sw-infoBox' },
+        React.createElement('p', null, '支持 CNB（用户名固定 cnb）、GitHub、Gitee、GitLab、Gitea/Forgejo 等 HTTPS git 仓库；SSH 远程与本地路径也可以（令牌留空）。'),
+        React.createElement('p', null, '每台设备写 devices/<deviceId>.json；拉取后按 updatedAt 合并，双方都改过会保留 [冲突副本]。'),
+        React.createElement('p', null, '令牌存 DSH 凭据，不写 .git/config、不回显；频率可选仅手动 / 5 / 15 / 30 / 60 分钟，只在内容变化时提交。')) : null,
       !encrypted ? React.createElement('p', { className: 'sw-secWarn' }, '同步要求先启用加密：仓库里不会出现明文。') : null,
       locked ? React.createElement('p', { className: 'sw-hint' }, '已锁定：先解锁再同步。') : null,
       React.createElement('div', { className: 'sw-secForm' },
@@ -2478,15 +2507,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             React.createElement('option', { value: '5' }, '每 5 分钟'),
             React.createElement('option', { value: '15' }, '每 15 分钟'),
             React.createElement('option', { value: '30' }, '每 30 分钟'),
-            React.createElement('option', { value: '60' }, '每 60 分钟')),
-          React.createElement('label', { className: 'sw-check' },
-            React.createElement('input', {
-              type: 'checkbox',
-              checked: syncOnStart,
-              disabled: busyNow,
-              onChange: (event) => setSyncOnStart(event.target.checked),
-            }),
-            '启动时同步一次')),
+            React.createElement('option', { value: '60' }, '每 60 分钟'))),
+        React.createElement('label', { className: 'sw-check' },
+          React.createElement('input', {
+            type: 'checkbox',
+            checked: syncOnStart,
+            disabled: busyNow,
+            onChange: (event) => setSyncOnStart(event.target.checked),
+          }),
+          '启动时同步一次'),
         sync.tokenConfigured === true ? React.createElement('div', { className: 'sw-secFormRow' },
           React.createElement('span', { className: 'sw-hint' }, '令牌已保存在 DSH 凭据里。'),
           React.createElement('button', {
@@ -2549,10 +2578,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             onClick: () => copyStorePath(store === null ? '' : store.path),
           }, React.createElement(Icon, { size: 11 }, copyPath))),
         React.createElement('p', { className: 'sw-hint' },
-          '换存储位置：在插件配置里加 storePath（绝对路径 / ~/… / 相对 $DSH_HOME），然后重启 DSH。'),
+          '换位置：插件配置 storePath（改完重启 DSH）。'),
         store === null || typeof store.backupDir !== 'string' ? null : React.createElement('p', { className: 'sw-hint' },
           '自动备份：', React.createElement('code', { className: 'sw-pathCode', title: store.backupDir }, shortPath(store.backupDir)),
-          '（每日 7 份 + 破坏性操作前 5 份）'),
+          '（7 天 / 5 份）'),
         React.createElement('div', { className: 'sw-settingsActions' },
           React.createElement('button', {
             type: 'button',
