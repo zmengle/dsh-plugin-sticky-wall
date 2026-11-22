@@ -11,12 +11,13 @@
  * 宿主解析第三方包的 ESM 钩子不保证可用，零依赖最稳。
  */
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { createStorage, resolveStorePath } from './lib/storage.js'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.8.1'
+const PACKAGE_VERSION = '1.9.0'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
@@ -240,18 +241,10 @@ function seedNotes() {
 }
 
 /**
- * 把插件配置里的 `storePath` 解析成绝对路径。
+ * 把插件配置里的 `storePath` 解析成绝对路径（实现搬到 lib/storage.js，这里只 re-export 给老引用）。
  * 支持：绝对路径 / `~/...` / 相对 `$DSH_HOME` 的路径；空值回落到默认的 `sticky-wall.json`。
  */
-function resolveStorePath(raw, home, fallback) {
-  if (typeof raw !== 'string' || raw.trim() === '') return fallback
-  let value = raw.trim()
-  if (value === '~' || value.startsWith('~/') || value.startsWith('~\\')) {
-    value = join(homedir(), value.slice(1).replace(/^[\\/]+/, ''))
-  }
-  if (!isAbsolute(value)) value = join(home, value)
-  return value
-}
+export { resolveStorePath }
 
 // ---------------------------------------------------------------------------
 // 插件主体
@@ -275,84 +268,69 @@ export function apply(ctx, config) {
     }
   }
 
+  const storage = createStorage({ storePath })
+
   /** @type {Array<object>} */
   let notes = []
   /** 坏文件被备份到哪了（空串=没发生过）。会随快照带给 UI，让用户知道「便签去哪了」。 */
   let corruptBackup = ''
-
-  function load() {
-    try {
-      const raw = JSON.parse(readFileSync(storePath, 'utf8'))
-      const list = Array.isArray(raw?.notes) ? raw.notes : []
-      // 读盘不截断：截断 = 静默丢数据（写入侧已经限流，这里只做提示，绝不删东西）
-      if (list.length > MAX_NOTES + MAX_TRASH) {
-        console.warn(`[dsh-plugin-sticky-wall] ${storePath} 里有 ${list.length} 条（上限 ${MAX_NOTES} + 回收站 ${MAX_TRASH}），已全部载入；新增会被拒绝，建议清理回收站`)
-      }
-      notes = list.map((item) => {
-        const n = normalizeNote(item, undefined)
-        // 读盘不该刷新 updatedAt：沿用文件里的值，否则每次重启顺序全变
-        return {
-          ...n,
-          createdAt: clampNumber(item?.createdAt, 0, 8.64e15, n.createdAt),
-          updatedAt: clampNumber(item?.updatedAt, 0, 8.64e15, n.updatedAt),
-        }
-      })
-      // 回收站：只按保留期清（超过 30 天），不再按条数裁剪 —— 条数在删除时就管住了
-      const expired = notes.filter((n) => n.trashed && nowMs() - (n.deletedAt || 0) > TRASH_TTL_MS)
-      if (expired.length > 0) {
-        notes = notes.filter((n) => !expired.includes(n))
-        console.log(`[dsh-plugin-sticky-wall] 清理 ${expired.length} 张超过 ${TRASH_DAYS} 天的回收站便签`)
-      }
-      return true
-    } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        // 文件读不出来（半截 JSON / 硬盘错误 / 手改坏了）：先原样备份，绝不让下一次保存把它抹平。
-        // 备份文件名带时间戳，用户还能自己去抢救。
-        const backup = `${storePath}.corrupt-${Date.now()}`
-        try {
-          renameSync(storePath, backup)
-          corruptBackup = backup
-          console.error(`[dsh-plugin-sticky-wall] ${storePath} 解析失败，原文件已备份为 ${backup}：`, error?.message || String(error))
-        } catch (renameError) {
-          console.error('[dsh-plugin-sticky-wall] 读取失败且备份也失败：', error?.message || String(error), '|', renameError?.message || String(renameError))
-        }
-      }
-      return false
-    }
-  }
-
+  /** 启动时从「选中的文件」回退到另一个的路径（空串=没回退）。 */
+  let fallbackFrom = ''
+  /** 加密文件在前向兼容里的锁定态：1.9 不认识密文，绝不覆盖它，等 1.10 的解锁。 */
+  let locked = false
+  let lockReason = ''
   let writeChain = Promise.resolve()
-  /** 上一次落盘的内容：一模一样就不写（省一次 1MB 的 tmp+rename）。 */
-  let lastPersisted = ''
 
-  /** 原子持久化：写 tmp → rename，写失败只记日志不抛（UI 仍可继续用）。 */
-  function persist() {
-    const payload = JSON.stringify({ version: 1, notes }, null, 2)
-    if (payload === lastPersisted) return writeChain
-    lastPersisted = payload
-    const tmp = `${storePath}.${process.pid}.tmp`
-    writeChain = writeChain
-      .then(() => {
-        mkdirSync(dirname(storePath), { recursive: true })
-        writeFileSync(tmp, payload, 'utf8')
-        renameSync(tmp, storePath)
-      })
-      .catch((error) => {
-        try { rmSync(tmp, { force: true }) } catch { /* 清理失败无所谓 */ }
-        // 写失败就把「已落盘内容」作废，下次同样的内容还要再写一次
-        lastPersisted = ''
-        console.error('[dsh-plugin-sticky-wall] 持久化失败：', error?.message || String(error))
-      })
+  /** 持久化：交给 storage（v2 信封 / 校验和 / fsync / 快照），写失败只记日志不抛（UI 仍可继续用）。 */
+  function persist(reason = '') {
+    if (locked) return writeChain
+    writeChain = storage.save(notes, reason === '' ? {} : { reason })
     return writeChain
   }
 
-  if (!existsSync(storePath)) {
+  function load() {
+    const result = storage.load()
+    corruptBackup = result.corruptBackup || ''
+    fallbackFrom = result.fallbackFrom || ''
+    locked = result.encrypted === true
+    lockReason = locked ? '便签数据已加密：需要口令解锁' : ''
+    if (locked) {
+      notes = []
+      return result
+    }
+    const list = Array.isArray(result.notes) ? result.notes : []
+    // 读盘不截断：截断 = 静默丢数据（写入侧已经限流，这里只做提示，绝不删东西）
+    if (list.length > MAX_NOTES + MAX_TRASH) {
+      console.warn(`[dsh-plugin-sticky-wall] ${storePath} 里有 ${list.length} 条（上限 ${MAX_NOTES} + 回收站 ${MAX_TRASH}），已全部载入；新增会被拒绝，建议清理回收站`)
+    }
+    notes = list.map((item) => {
+      const n = normalizeNote(item, undefined)
+      // 读盘不该刷新 updatedAt：沿用文件里的值，否则每次重启顺序全变
+      return {
+        ...n,
+        createdAt: clampNumber(item?.createdAt, 0, 8.64e15, n.createdAt),
+        updatedAt: clampNumber(item?.updatedAt, 0, 8.64e15, n.updatedAt),
+      }
+    })
+    // 回收站：只按保留期清（超过 30 天），不再按条数裁剪 —— 条数在删除时就管住了
+    const expired = notes.filter((n) => n.trashed && nowMs() - (n.deletedAt || 0) > TRASH_TTL_MS)
+    if (expired.length > 0) {
+      notes = notes.filter((n) => !expired.includes(n))
+      console.log(`[dsh-plugin-sticky-wall] 清理 ${expired.length} 张超过 ${TRASH_DAYS} 天的回收站便签`)
+      persist('trash-ttl')
+    }
+    return result
+  }
+
+  const loaded = load()
+  if (loaded.missing === true) {
     notes = seedNotes()
-    persist().then(() => {
+    persist('init').then(() => {
       console.log(`[dsh-plugin-sticky-wall] 已初始化 ${storePath}（${notes.length} 条欢迎便签）`)
     })
-  } else if (!load()) {
-    notes = []
+  } else if (loaded.needsUpgrade === true && loaded.corruptBackup === undefined) {
+    // 老 v1 文件升级成 v2 信封（有校验和、带 savedAt）
+    persist('upgrade')
   }
 
   // ---- 变更入口（HTTP 与工具共用同一套语义） ----
@@ -431,8 +409,9 @@ export function apply(ctx, config) {
 
   function purgeAllTrash() {
     const count = notes.filter((n) => n.trashed).length
+    if (count > 0) storage.snapshot('pre-purge-all')
     notes = notes.filter((n) => !n.trashed)
-    persist()
+    persist('purge-all')
     return count
   }
 
@@ -463,20 +442,28 @@ export function apply(ctx, config) {
    */
   const snapshotBody = (withTrash = true) => {
     const trash = trashNotes()
-    let bytes = 0
-    try { bytes = statSync(storePath).size } catch { /* 文件还没落盘 */ }
+    const info = storage.stats()
     return {
       notes: sorted(),
       trash: withTrash ? trash : [],
       trashCount: trash.length,
       colors: COLORS,
       store: {
-        path: storePath,
+        path: info.path,
         defaultPath: defaultStorePath,
         configured: storePath !== defaultStorePath,
         backup: corruptBackup,
-        bytes,
+        bytes: info.bytes,
         version: PACKAGE_VERSION,
+        mode: info.mode,
+        plainPath: info.plainPath,
+        vaultPath: info.vaultPath,
+        configPath: info.configPath,
+        backupDir: info.backupDir,
+        fallback: fallbackFrom,
+        deviceId: info.deviceId,
+        locked,
+        lockReason,
       },
     }
   }
@@ -503,10 +490,10 @@ export function apply(ctx, config) {
       .map((item) => normalizeNote(item, undefined))
     if (parsed.length === 0) throw new Error('文件里没有可导入的便签')
     if (mode === 'replace') {
+      // 整体替换是不可逆的：先把当前文件存一份事件快照，再换
+      storage.snapshot('pre-import-replace')
       notes = parsed
-      // 原来这里漏了 persist()：内存里换掉了、回包说 ok，但写盘链根本没动过，
-      // 宿主一重启导入的东西全没了（durable() 只会 await 上一条已经 settle 的写）。
-      persist()
+      persist('import-replace')
       return { added: parsed.length, replaced: true }
     }
     const taken = new Set(notes.map((n) => n.id))
@@ -590,6 +577,11 @@ export function apply(ctx, config) {
           sendJson(res, 200, Object.assign({ ok: true }, snapshotBody(withTrash)))
           return
         }
+        // 加密锁定：除快照外一律拒绝，绝不让 1.9 把密文当空墙覆盖掉
+        if (locked) {
+          sendJson(res, 423, { ok: false, locked: true, error: lockReason })
+          return
+        }
         // 导出：墙上 + 回收站原样吐出来，客户端自己存成文件
         if (req.method === 'GET' && action === '/export') {
           sendJson(res, 200, Object.assign({ ok: true }, exportBody()))
@@ -618,6 +610,11 @@ export function apply(ctx, config) {
 
         if (action === '/import') {
           const mode = body?.mode === 'replace' ? 'replace' : 'merge'
+          // 覆盖现有是不可逆的：客户端要点两次，服务端再要一次 confirm，挡住本机脚本一键换墙
+          if (mode === 'replace' && body?.confirm !== true) {
+            sendJson(res, 400, { ok: false, error: '覆盖现有需要 confirm:true（请先在面板里二次确认）' })
+            return
+          }
           const rawNotes = Array.isArray(body?.notes) ? body.notes : (Array.isArray(body?.data?.notes) ? body.data.notes : [])
           const result = importNotes(rawNotes, mode)
           await durable()
@@ -760,6 +757,7 @@ export function apply(ctx, config) {
         for (const key of Object.keys(input)) {
           if (!(key in (spec.parameters || {}))) throw new Error(`未知参数 "${key}"（可用: ${Object.keys(spec.parameters || {}).join(', ')}）`)
         }
+        if (locked) throw new Error(`${lockReason}（先在便签墙面板里解锁）`)
         return { content: String(await spec.run(input)) }
       },
     }

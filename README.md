@@ -64,7 +64,8 @@ dsh plugin add dsh-plugin-sticky-wall
   行内保持你的左右顺序、统一左对齐、间距 16px；行与行按「这一行最高 + 16px」往下排，
   左边距 18px。**不会因为某张纸大就把它排到后面去**——宽纸还待在它那一行里。
   一行真的比面板宽时，先把行内间距压到 8px，仍放不下才把这一行末尾的几张挪到下一行。
-- **跨会话持久化**：`$DSH_HOME/sticky-wall.json`（默认 `~/.dsh/sticky-wall.json`），原子写、写失败会备份原文件。
+- **跨会话持久化**：`$DSH_HOME/sticky-wall.json`（默认 `~/.dsh/sticky-wall.json`），v2 信封带校验和、
+  原子写 + fsync、写失败会备份原文件；旁边还有 `sticky-wall-backups/` 自动快照。
 - **备份与迁移**：工具栏齿轮里能导出 JSON（含回收站）、导入时可选合并或整体覆盖；设置面板还显示版本、
   条数、数据大小和路径。
 - **和模型联动**：5 个工具，说一句「把这条记到便签墙」就会真的贴上；
@@ -99,13 +100,16 @@ dsh plugin add dsh-plugin-sticky-wall
 
 ## 备份与迁移
 
-数据只在本机一个 JSON 里（默认 `~/.dsh/sticky-wall.json`），所以给了两条正经出口：
+数据只在本机一个 JSON 里（默认 `~/.dsh/sticky-wall.json`），所以给了两层保护：
 
-- **导出备份**：设置面板里点一下，下载 `sticky-wall-20261107-0216.json`——
+- **自动快照**：`sticky-wall-backups/` 里每日留 1 份（最多 7 天）；导入覆盖、清空回收站、
+  切换加密模式前各留 1 份（最多 5 份）。只删插件自己命名的文件，目录里别的东西不碰。
+- **手动导出**：设置面板里点一下，下载 `sticky-wall-20261107-0216.json`——
   墙上 + 回收站全都在，勾选状态、纸色、位置、尺寸一个不落。
-- **导入备份**：选文件后先告诉你要导入几张，再让你选：
+- **导入**：选文件后先告诉你要导入几张，再让你选：
   - **合并进来**：文件里的便签加到墙上，现有的不动（id 撞了会自动换新 id）；
-  - **覆盖现有**：整体替换（含回收站），要点两次确认。
+  - **覆盖现有**：整体替换（含回收站），要点两次确认；服务端也要求 `confirm:true`，
+    本机脚本没法一键换墙。
 
 ![设置与备份](https://raw.githubusercontent.com/zmengle/dsh-plugin-sticky-wall/main/docs/settings.jpg)
 
@@ -127,10 +131,12 @@ dsh plugin add dsh-plugin-sticky-wall
 ## 数据与隐私
 
 - 全部数据只存在本机（默认 `~/.dsh/sticky-wall.json`，**路径可配置**，见下），不上传、不联网。
-- **文件坏了不会静默重写**：启动时如果 JSON 解析失败，原文件会被改名备份成
-  `sticky-wall.json.corrupt-<时间戳>`，面板里也会弹一条提示告诉你备份路径——保证「数据消失」是可追的，
-  而不是被下一次保存覆盖掉。
-- 改动的 HTTP 回包是**等落盘之后**才发的，所以面板上的「已保存 HH:MM」是真的写进了磁盘。
+- **文件格式 v2**：`{ format, version, savedAt, checksum, notes }`；`checksum` 是 `notes` 的 sha256。
+  老 v1 文件读到后自动升级。校验和不匹配（半截写、手改坏）时原文件改名 `.corrupt-<时间戳>` 隔离，
+  **绝不当空墙覆盖**——面板里会告诉你备份路径。
+- **写盘是真落盘**：临时文件 → `fsync` → rename；POSIX 上权限收到 `0600`。
+  改动的 HTTP 回包是**等落盘之后**才发的，所以面板上的「已保存 HH:MM」是真的写进了磁盘。
+- **自动快照**：`sticky-wall-backups/` 每日 1 份（7 天）+ 破坏性操作前 1 份（5 份），见上一节。
 - 一张便签 = `lines[]`（每行 `kind/text/done`）+ 纸色/位置/置顶/横线开关 + 尺寸（`w`、`minLines`）
   + 折叠状态（`collapsed`）+ 回收站标记（`trashed`、`deletedAt`）；
   `text` 是从行派生的可读副本，给搜索和工具用——所以老数据（只有 `text`）能直接读，
@@ -142,6 +148,9 @@ dsh plugin add dsh-plugin-sticky-wall
   但不会悄悄发生：保存回包带 `truncated: true`，面板会弹一句「内容超出上限，已截断」。
   回收站里的不占墙面名额（各算各的 500）。
 - 首次加载会在文件缺失时放两张欢迎便签，之后不再写入任何默认内容。
+- **前向兼容锁定**：如果读到的是加密文件（1.10 的格式），当前版本进入只读锁定：
+  面板显示「已加密」，快照带 `locked:true`，写入返回 423，模型工具明确报「需要解锁」，
+  **密文文件一个字节都不动**。等 1.10 的解锁功能接上即可继续用。
 
 ## 配置：把数据放到别处
 
@@ -158,6 +167,8 @@ dsh plugin add dsh-plugin-sticky-wall
 ```
 
 - 换路径时如果新文件还不存在、而默认文件在，会**先把默认文件复制过去**，不会让老便签凭空消失。
+- 旁挂文件跟着 `storePath` 走：`<stem>.config.json`（active/deviceId/同步状态，不存密钥）、
+  `<stem>.vault.json`（1.10 的密文，启用后才有）、`<stem>-backups/`（自动快照）。
 - 当前实际用的路径显示在面板页脚右侧（`…/.dsh/sticky-wall.json`），点一下复制；改过配置会高亮成主题色。
 - 这个配置只在宿主侧生效，改完需要重启 DSH（和其它宿主改动一样）。
 
@@ -167,15 +178,17 @@ dsh plugin add dsh-plugin-sticky-wall
 dsh-plugin-sticky-wall/
 ├── package.json        # dsh.bundle.patch + dsh.client.platform=web + exports["./client"]
 ├── cordis.patch.yml    # 插入一行：id=sticky-wall, name=dsh-plugin-sticky-wall
-├── index.js            # Host 半侧：行模型 / 存储 / HTTP 端点 / 5 个模型工具（零第三方依赖）
+├── index.js            # Host 半侧：行模型 / HTTP 端点 / 5 个模型工具（零第三方依赖）
+├── lib/storage.js      # 存储层：v1/v2 信封、校验和、fsync、快照轮转、配置文件
 ├── client.js           # Client 半侧：ModuleLoader bundle，两处 slot 注册 + 整面墙的 UI
+├── test/host.test.mjs  # Host 自测（node test/host.test.mjs）
 └── docs/               # 截图
 ```
 
 - 双面插件：Host 起 `webServer` 前缀路由 `/api/dsh-sticky-wall/*`，Client 同源 `fetch` 读写，
   不碰 typert/remote，也就没有版本适配问题。
 - **端点**：`/snapshot`、`/upsert`、`/remove`（软删除）、`/restore`、`/purge`、`/purge-all`、`/clear`（也是软删除）、
-  `GET /export`（导出整份数据）、`POST /import`（`mode=merge|replace`，上限 8MB）。
+  `GET /export`（导出整份数据）、`POST /import`（`mode=merge|replace`，`replace` 必须带 `confirm:true`，上限 8MB）。
   除了 upsert 的 saved/skipped/full，回包统一带 `{ notes, trash, trashCount, colors, store }`，客户端一份合并逻辑就能覆盖所有动作。
 - **导入的两条语义**：`merge` 只加不删、撞 id 自动换新 id（防止覆盖现有内容）；
   `replace` 整体替换（含回收站），UI 上要点两次确认。

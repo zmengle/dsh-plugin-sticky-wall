@@ -315,6 +315,12 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-empty-title{font-size:14.5px;font-weight:600;letter-spacing:.02em}
 .sw-empty-desc{font-size:12px;color:var(--dsw-alias-label-secondary);max-width:310px;line-height:1.75;letter-spacing:.01em}
 .sw-empty .sw-btn{pointer-events:auto;height:30px}
+/* 1.9 的前向兼容：读到 1.10 的密文文件时，不显示空墙，而是明确「已加密、未被改动」 */
+.sw-locked{position:absolute;inset:0;z-index:45000;display:flex;align-items:center;justify-content:center;padding:24px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 78%,transparent);backdrop-filter:blur(2px)}
+.sw-lockedCard{max-width:340px;display:flex;flex-direction:column;gap:8px;padding:18px 20px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-overlay);box-shadow:0 16px 40px rgba(0,0,0,.28)}
+.sw-lockedTitle{font-size:14.5px;font-weight:650}
+.sw-lockedDesc,.sw-lockedHint{font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary)}
+.sw-lockedPath{font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:11px;line-height:1.6;word-break:break-all;color:var(--dsw-alias-label-primary)}
 .sw-foot{flex:none;display:flex;align-items:center;gap:10px;padding:7px 18px;border-top:1px solid var(--dsw-alias-border-l1);font-size:11px;letter-spacing:.01em;color:var(--dsw-alias-label-secondary)}
 .sw-foot-tip{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sw-foot .sw-spacer{flex:1 1 8px}
@@ -441,6 +447,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     trash: [],
     trashTotal: 0, // 服务端的回收站条数（我们手里这份明细对应它）
     store: null, // { path, defaultPath, configured } —— 数据文件位置（可在插件配置里改）
+    locked: false, // 读到 1.10 的密文文件时为 true：只读，不显示空墙
+    lockReason: '',
     status: 'loading', // loading | ready | error
     error: '',
     query: '',
@@ -552,7 +560,11 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
         load(true, true)
       }
       if (data.store !== null && typeof data.store === 'object') {
-        setState({ store: data.store })
+        setState({
+          store: data.store,
+          locked: data.store.locked === true,
+          lockReason: typeof data.store.lockReason === 'string' ? data.store.lockReason : '',
+        })
         // 数据文件坏了、宿主已把原文件备份：必须告诉用户，不然他会以为便签凭空消失
         if (typeof data.store.backup === 'string' && data.store.backup !== '' && !warnedBackup) {
           warnedBackup = true
@@ -883,7 +895,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       return
     }
     try {
-      const data = await rpc('/import', { mode, notes: pending.notes })
+      const data = await rpc('/import', { mode, notes: pending.notes, confirm: mode === 'replace' })
       mergeRemote(data.notes)
       if (Array.isArray(data.trash)) mergeTrash(data.trash)
       setState({ importPending: null, importArmed: false, savedAt: Date.now() })
@@ -1939,6 +1951,9 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
           }, React.createElement(Icon, { size: 11 }, copyPath))),
         React.createElement('p', { className: 'sw-hint' },
           '换存储位置：在插件配置里加 storePath（绝对路径 / ~/… / 相对 $DSH_HOME），然后重启 DSH。'),
+        store === null || typeof store.backupDir !== 'string' ? null : React.createElement('p', { className: 'sw-hint' },
+          '自动备份：', React.createElement('code', { className: 'sw-pathCode', title: store.backupDir }, shortPath(store.backupDir)),
+          '（每日 7 份 + 破坏性操作前 5 份）'),
         React.createElement('div', { className: 'sw-settingsActions' },
           React.createElement('button', {
             type: 'button',
@@ -2222,6 +2237,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
         React.createElement('button', {
           type: 'button',
           className: 'sw-btn sw-btn--primary',
+          disabled: wall.locked,
           onClick: () => createNote(null, canvasRef.current),
         }, React.createElement(Icon, { size: 13 }, plusPath), '新建便签'),
         React.createElement('button', {
@@ -2287,9 +2303,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             noneMatched ? React.createElement('div', { className: 'sw-empty' },
               React.createElement('div', { className: 'sw-empty-title' }, wall.pinnedOnly && query === '' ? '没有置顶的便签' : '没有匹配的便签'),
               React.createElement('div', { className: 'sw-empty-desc' }, '换个关键词，或点「置顶」取消筛选。')) : null)),
+        wall.locked ? React.createElement('div', { className: 'sw-locked', role: 'status' },
+          React.createElement('div', { className: 'sw-lockedCard' },
+            React.createElement('div', { className: 'sw-lockedTitle' }, '便签墙已加密'),
+            React.createElement('div', { className: 'sw-lockedDesc' }, wall.lockReason || '需要口令解锁后才能读写。'),
+            React.createElement('div', { className: 'sw-lockedPath' }, shortPath(wall.store === null ? '' : wall.store.path)),
+            React.createElement('div', { className: 'sw-lockedHint' }, '当前版本只读：数据文件没有被改动。升级到支持解锁的版本后，在这里输入口令即可继续使用。'))) : null,
         // 只有墙真的能滚时才出现：一键到最上 / 最下
-        React.createElement('div', { className: 'sw-scroll', 'data-visible': String(scrollState.scrollable) },
-          React.createElement('button', {
+        React.createElement('div', { className: 'sw-scroll', 'data-visible': String(scrollState.scrollable) },          React.createElement('button', {
             type: 'button',
             className: 'sw-scrollBtn',
             'aria-label': '滚到最上',
