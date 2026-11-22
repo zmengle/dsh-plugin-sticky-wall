@@ -20,7 +20,8 @@
 - **安全**：令牌存 DSH 凭据（`DSH_STICKY_WALL_GIT_TOKEN`），不写 `.git/config`、不回显；
   commit message 只有 `sync: <deviceId> <时间>`，不含便签内容；不自动删远端文件。
 - 新增端点：`/sync/test`、`/sync/config`、`/sync/now`、`/sync/clear-token`；`snapshot.store.sync` 带完整状态。
-- 自测扩到 **23 条**（新增 merge：LWW、冲突副本、确定性 id、时间戳相同、墓碑过期、authUrl）。
+- 自测扩到 **26 条**（新增 merge：LWW、冲突副本、确定性 id、时间戳相同、墓碑过期、authUrl；
+  以及保留明文/删除副本、active 回退、同步前置条件）。
 
 ### 怎么用（CNB 示例）
 

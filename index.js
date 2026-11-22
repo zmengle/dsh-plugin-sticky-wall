@@ -607,7 +607,7 @@ export function apply(ctx, config) {
       token,
       branch: conf.branch,
     })
-    const files = empty ? [] : git.readDevices(repoDir)
+    const files = empty.empty === true ? [] : git.readDevices(repoDir)
     const remoteSets = []
     const errors = []
     for (const file of files) {
@@ -638,6 +638,9 @@ export function apply(ctx, config) {
 
   /** 写自己的设备文件 → commit → push。 */
   async function writeAndPush(conf, token) {
+    if (locked || vaultKey === null || vaultPassphrase === '') {
+      throw new Error('同步过程中便签墙被锁定，已中止（没有推送任何东西）')
+    }
     const envelope = encryptVault({
       notes,
       deviceId: storage.deviceId(),

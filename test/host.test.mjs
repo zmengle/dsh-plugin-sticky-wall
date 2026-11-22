@@ -143,6 +143,18 @@ await test('配置里的 deviceId 会生成并持久化', async () => {
   assert.equal(config.deviceId, id)
 })
 
+await test('active 指向的文件不存在时回退到另一份，并把 active 改回来', async () => {
+  const dir = freshDir('fallback')
+  const storePath = join(dir, 'notes.json')
+  const storage = createStorage({ storePath })
+  await storage.save([{ id: 'n-1', text: '明文' }])
+  storage.patchConfig({ active: 'vault' })
+  const loaded = storage.load()
+  assert.equal(loaded.mode, 'plain')
+  assert.equal(loaded.fallbackFrom, 'vault')
+  assert.equal(storage.getConfig().active, 'plain')
+})
+
 // ---------------------------------------------------------------------------
 // HTTP 端点
 // ---------------------------------------------------------------------------
@@ -377,6 +389,42 @@ await test('关闭加密：写回明文、保留 vault，然后可单独删 vaul
   const removed = await call(routes, 'POST', '/api/dsh-sticky-wall/security/remove-vault', { confirm: true })
   assert.equal(removed.status, 200)
   assert.equal(existsSync(paths.vault), false)
+})
+
+await test('启用加密时选择保留明文：明文还在，之后可单独删；当前生效的那份不能删', async () => {
+  const { storePath, routes } = await boot('encrypt-keep-plain')
+  const enabled = await call(routes, 'POST', '/api/dsh-sticky-wall/security/enable', {
+    passphrase: PASS,
+    keepPlain: true,
+  })
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.json))
+  const paths = derivePaths(storePath)
+  assert.equal(existsSync(paths.plain), true)
+  assert.equal(existsSync(paths.vault), true)
+  assert.equal(enabled.json.store.files.plain.exists, true)
+
+  const refuse = await call(routes, 'POST', '/api/dsh-sticky-wall/security/remove-vault', { confirm: true })
+  assert.equal(refuse.status, 400, '当前生效的密文不能删')
+
+  const removed = await call(routes, 'POST', '/api/dsh-sticky-wall/security/remove-plain', { confirm: true })
+  assert.equal(removed.status, 200)
+  assert.equal(existsSync(paths.plain), false)
+})
+
+await test('同步：明文模式下拒绝启用；状态里有 available/checking 字段', async () => {
+  const { routes } = await boot('sync-plain')
+  const snapshot = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  const sync = snapshot.json.store.sync
+  assert.ok(sync !== null && typeof sync === 'object')
+  assert.equal(typeof sync.available, 'boolean')
+  assert.equal(sync.enabled, false)
+
+  const denied = await call(routes, 'POST', '/api/dsh-sticky-wall/sync/config', {
+    enabled: true,
+    remote: 'https://example.com/notes.git',
+  })
+  assert.equal(denied.status, 400)
+  assert.match(denied.json.error, /加密/)
 })
 
 await test('加密导出 / 加密导入；错误口令 401', async () => {
