@@ -719,6 +719,21 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
   }
 
   /**
+   * 按 id 找便签 DOM 元素。
+   *
+   * 不拼 CSS 选择器：id 来自宿主/导入的备份，理论上可以带引号或反斜杠，
+   * 拼进 `[data-note-id="…"]` 会让 querySelector 抛 DOMException，
+   * 把「整理」和「恢复后避让」整段流程直接打断。改成遍历比对 dataset。
+   */
+  function findNoteEl(root, id) {
+    if (root === null || root === undefined || typeof root.querySelectorAll !== 'function') return null
+    for (const el of root.querySelectorAll('.sw-note')) {
+      if (el.dataset !== undefined && el.dataset.noteId === id) return el
+    }
+    return null
+  }
+
+  /**
    * 恢复回来的纸如果正好压在别人身上（重叠超过自身面积 20%），挪到第一个空位。
    * 位置是按百分比存的，宿主不知道像素尺寸，所以这一步只能在客户端做。
    */
@@ -726,7 +741,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     requestAnimationFrame(() => {
       const canvas = wallEl === null ? null : wallEl.querySelector('.sw-canvas')
       if (canvas === null) return
-      const el = canvas.querySelector('[data-note-id="' + id + '"]')
+      const el = findNoteEl(canvas, id)
       if (el === null) return
       const mine = el.getBoundingClientRect()
       const area = Math.max(1, mine.width * mine.height)
@@ -926,7 +941,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 
     /** 量真实尺寸：DOM 里量最准；被搜索过滤掉的纸用行数估。 */
     function measure(note) {
-      const el = document.querySelector('.sw-note[data-note-id="' + note.id + '"]')
+      const el = findNoteEl(document, note.id)
       if (el !== null) return { w: el.offsetWidth, h: el.offsetHeight }
       const lineCount = Array.isArray(note.lines) ? note.lines.length : 1
       const minLines = typeof note.minLines === 'number' ? note.minLines : DEFAULT_MIN_LINES

@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.8.0'
+const PACKAGE_VERSION = '1.8.1'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
@@ -180,6 +180,7 @@ function extraFields(src) {
 function normalizeNote(raw, prev) {
   const src = raw !== null && typeof raw === 'object' ? raw : {}
   const now = Date.now()
+  const trashed = typeof src.trashed === 'boolean' ? src.trashed : (prev?.trashed ?? false)
   const sourceLines = Array.isArray(src.lines)
     ? src.lines.slice(0, MAX_LINES).map(normalizeLine)
     : (typeof src.text === 'string'
@@ -199,8 +200,10 @@ function normalizeNote(raw, prev) {
     pinned: typeof src.pinned === 'boolean' ? src.pinned : (prev?.pinned ?? false),
     z: clampNumber(src.z, 1, 1e9, prev?.z ?? now),
     // 回收站：删除只是打标记，restore 清掉；purge 才真的从数组里拿掉
-    trashed: typeof src.trashed === 'boolean' ? src.trashed : (prev?.trashed ?? false),
-    deletedAt: typeof src.deletedAt === 'number' ? src.deletedAt : (prev?.deletedAt ?? null),
+    trashed,
+    // 在回收站里却没有删除时间时必须补 now：load() 会按 now - deletedAt > 30 天清理，
+    // deletedAt=null 会被算成「56 年前删的」，重启一次就把这条永久清掉了。
+    deletedAt: typeof src.deletedAt === 'number' ? src.deletedAt : (prev?.deletedAt ?? (trashed ? now : null)),
     createdAt: prev?.createdAt ?? now,
     updatedAt: now,
   })
@@ -501,6 +504,9 @@ export function apply(ctx, config) {
     if (parsed.length === 0) throw new Error('文件里没有可导入的便签')
     if (mode === 'replace') {
       notes = parsed
+      // 原来这里漏了 persist()：内存里换掉了、回包说 ok，但写盘链根本没动过，
+      // 宿主一重启导入的东西全没了（durable() 只会 await 上一条已经 settle 的写）。
+      persist()
       return { added: parsed.length, replaced: true }
     }
     const taken = new Set(notes.map((n) => n.id))
@@ -514,6 +520,7 @@ export function apply(ctx, config) {
       notes.push(note)
       added += 1
     }
+    if (added > 0) persist()
     return { added, replaced: false }
   }
 
