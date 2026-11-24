@@ -349,3 +349,15 @@ dsh plugin remove dsh-plugin-sticky-wall
 
 见 [CHANGELOG.md](CHANGELOG.md)。
 
+## 反馈与支持
+
+遇到 bug、想提建议，去仓库开 issue：
+
+- **[提交 issue](https://github.com/zmengle/dsh-plugin-sticky-wall/issues)** —— 新 issue 会带上模板。
+- 请写清：插件版本、DSH 版本（形如 `0.2.2-rc.5`）、操作系统、复现步骤、实际结果 / 期望结果、相关报错原文。
+- 不方便用 GitHub：发邮件到 [zmenglecn@gmail.com](mailto:zmenglecn@gmail.com)，标题带 `dsh-plugin-sticky-wall`。
+
+插件版本看插件目录 `package.json` 里的 `version`，或面板设置页底部显示的版本号。
+
+> ⚠️ issue 里**不要贴便签正文、私人清单或导出的备份 JSON**。要说明结构问题时，用脱敏后的样例或截图就够定位。
+
