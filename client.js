@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
    */
   const GIT_HOSTS = {
     cnb: {
-      label: 'CNB（推荐）',
+      label: 'CNB',
       defaultUser: 'cnb',
       userHint: '用户名（固定 cnb）',
       remoteHint: 'https://cnb.cool/你的分组/sticky-wall.git',
@@ -80,7 +80,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       ],
     },
     gitea: {
-      label: 'Gitea / Forgejo',
+      label: 'Gitea',
       defaultUser: '',
       userHint: '用户名（你的实例账号）',
       remoteHint: 'https://你的实例/owner/sticky-wall.git',
@@ -91,7 +91,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       note: '自建实例直接填地址',
     },
     custom: {
-      label: '自定义 / 私有 GitLab',
+      label: '自定义',
       defaultUser: '',
       userHint: '用户名（SSH/本地路径可留空）',
       remoteHint: 'https://… / git@… / D:/repos/sticky-wall.git',
@@ -377,7 +377,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-settingsHead{flex:none;display:flex;align-items:center;gap:8px;padding:10px 8px 8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .sw-settingsTitle{font-size:13px;font-weight:600;letter-spacing:.02em}
 .sw-settingsVersion{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.sw-settingsBody{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;min-height:0;overflow-y:auto}
+.sw-settingsBody{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;min-height:0;overflow-y:auto;flex:1 1 auto}
 .sw-kv{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
 .sw-kv b{color:var(--dsw-alias-label-primary);font-weight:600;font-variant-numeric:tabular-nums}
 .sw-pathRow{display:flex;align-items:center;gap:6px}
@@ -402,10 +402,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-lockedTitle{font-size:14.5px;font-weight:650}
 .sw-lockedDesc,.sw-lockedHint{font-size:12px;line-height:1.7;color:var(--dsw-alias-label-secondary)}
 .sw-lockedPath{font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:11px;line-height:1.6;word-break:break-all;color:var(--dsw-alias-label-primary)}
-.sw-input{width:100%;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;letter-spacing:.01em}
+.sw-input{width:100%;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;letter-spacing:.01em;box-sizing:border-box}
 .sw-input:focus{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px;border-color:transparent}
-.sw-check{display:flex;align-items:flex-start;gap:7px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-secondary);cursor:pointer}
-.sw-check input{margin:2px 0 0;flex:none;accent-color:var(--dsw-alias-brand-primary)}
+.sw-checkLine{display:flex;align-items:flex-start;gap:7px;font-size:11px;line-height:1.6;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.sw-checkLine input{margin:2px 0 0;flex:none;accent-color:var(--dsw-alias-brand-primary)}
 .sw-lockedCard .sw-input{margin-top:2px}
 .sw-sec{display:flex;flex-direction:column;gap:9px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1)}
 .sw-secHead{display:flex;align-items:center;gap:8px}
@@ -425,9 +425,13 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-secFormLabel{font-size:11px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
 .sw-secFormRow{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .sw-secFormRow .sw-input{flex:1 1 0;min-width:0;width:auto}
-.sw-secFormRow .sw-check{flex:none;white-space:nowrap}
-.sw-secFormRow .sw-select{flex:0 0 132px;width:132px}
-.sw-hostLinks{display:flex;gap:9px;flex-wrap:wrap;align-items:center;flex:1 1 auto;min-width:0}
+.sw-secFormRow .sw-checkLine{flex:none;white-space:nowrap}
+.sw-secForm>.sw-checkLine{width:100%;flex:none;white-space:nowrap}
+.sw-hostChips{display:flex;gap:5px;flex-wrap:wrap}
+.sw-chip{height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;line-height:1;cursor:pointer;white-space:nowrap}
+.sw-chip:hover{color:var(--dsw-alias-label-primary);border-color:var(--dsw-alias-border-l3)}
+.sw-chip[data-active="true"]{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 13%,transparent)}
+.sw-hostLinks{display:flex;gap:9px;flex-wrap:wrap;align-items:center;min-width:0}
 .sw-hostLinks a{color:var(--dsw-alias-brand-primary);text-decoration:none;font-size:11px;white-space:nowrap}
 .sw-hostLinks a:hover{text-decoration:underline}
 .sw-hostNote{font-size:10.5px;line-height:1.5;color:var(--dsw-alias-label-secondary)}
@@ -2132,7 +2136,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             if (error !== '') setError('')
           },
         }),
-        canRemember ? React.createElement('label', { className: 'sw-check' },
+        canRemember ? React.createElement('label', { className: 'sw-checkLine' },
           React.createElement('input', {
             type: 'checkbox',
             checked: remember,
@@ -2376,14 +2380,14 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
                 'aria-label': '确认口令',
                 onChange: (event) => setConfirmPassphrase(event.target.value),
               }),
-              React.createElement('label', { className: 'sw-check' },
+              React.createElement('label', { className: 'sw-checkLine' },
                 React.createElement('input', {
                   type: 'checkbox',
                   checked: keepPlain,
                   onChange: (event) => setKeepPlain(event.target.checked),
                 }),
                 '保留明文副本（1.8 还能读，但会和密文分叉）'),
-              canRemember ? React.createElement('label', { className: 'sw-check' },
+              canRemember ? React.createElement('label', { className: 'sw-checkLine' },
                 React.createElement('input', {
                   type: 'checkbox',
                   checked: remember,
@@ -2556,24 +2560,24 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
       !encrypted ? React.createElement('p', { className: 'sw-secWarn' }, '同步要求先启用加密：仓库里不会出现明文。') : null,
       locked ? React.createElement('p', { className: 'sw-hint' }, '已锁定：先解锁再同步。') : null,
       React.createElement('div', { className: 'sw-secForm' },
-        React.createElement('div', { className: 'sw-secFormRow' },
-          React.createElement('select', {
-            className: 'sw-input sw-select',
-            value: host,
-            'aria-label': '托管服务',
-            title: '选一个托管预设；私有 GitLab / SSH / 本地路径选「自定义」',
+        React.createElement('div', { className: 'sw-hostChips', role: 'group', 'aria-label': '托管服务' },
+          Object.entries(GIT_HOSTS).map(([key, item]) => React.createElement('button', {
+            key,
+            type: 'button',
+            className: 'sw-chip',
+            'data-active': String(host === key),
+            'aria-pressed': String(host === key),
             disabled: busyNow,
-            onChange: (event) => chooseHost(event.target.value),
-          },
-            Object.entries(GIT_HOSTS).map(([key, item]) => React.createElement('option', { key, value: key }, item.label))),
-          React.createElement('div', { className: 'sw-hostLinks' },
-            preset.links.map((link) => React.createElement('a', {
-              key: link.url,
-              href: link.url,
-              target: '_blank',
-              rel: 'noreferrer noopener',
-            }, link.label)),
-            preset.note === undefined ? null : React.createElement('span', { className: 'sw-hostNote' }, preset.note))),
+            onClick: () => chooseHost(key),
+          }, item.label))),
+        React.createElement('div', { className: 'sw-hostLinks' },
+          preset.links.map((link) => React.createElement('a', {
+            key: link.url,
+            href: link.url,
+            target: '_blank',
+            rel: 'noreferrer noopener',
+          }, link.label)),
+          preset.note === undefined ? null : React.createElement('span', { className: 'sw-hostNote' }, preset.note)),
         React.createElement('input', {
           className: 'sw-input',
           type: 'text',
@@ -2623,7 +2627,10 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
             React.createElement('option', { value: '15' }, '每 15 分钟'),
             React.createElement('option', { value: '30' }, '每 30 分钟'),
             React.createElement('option', { value: '60' }, '每 60 分钟'))),
-        React.createElement('label', { className: 'sw-check' },
+        React.createElement('label', {
+          className: 'sw-checkLine',
+          style: { width: '100%', minWidth: '100%', flex: 'none', whiteSpace: 'nowrap' },
+        },
           React.createElement('input', {
             type: 'checkbox',
             checked: syncOnStart,
