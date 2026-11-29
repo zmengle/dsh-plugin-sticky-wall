@@ -377,6 +377,25 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
 .sw-settingsHead{flex:none;display:flex;align-items:center;gap:8px;padding:10px 8px 8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .sw-settingsTitle{font-size:13px;font-weight:600;letter-spacing:.02em}
 .sw-settingsVersion{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.sw-backBtn{flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:6px;background:none;color:inherit;font:inherit;font-size:16px;line-height:1;cursor:pointer}
+.sw-backBtn:hover{background:var(--dsw-alias-bg-layer-2)}
+.sw-quickBar{display:flex;align-items:center;gap:1px;margin-left:auto}
+.sw-quickBtn{flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:6px;background:none;color:var(--dsw-alias-label-secondary);font:inherit;cursor:pointer}
+.sw-quickBtn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.sw-quickBtn:disabled{opacity:.28;cursor:default}
+.sw-quickBtn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.sw-statusRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sw-menu{display:flex;flex-direction:column;gap:8px}
+.sw-menuRow{display:flex;align-items:center;gap:10px;width:100%;padding:10px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.sw-menuRow:hover{border-color:var(--dsw-alias-border-l3)}
+.sw-menuRow:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.sw-menuIcon{flex:none;width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);font-size:12px;color:var(--dsw-alias-label-secondary)}
+.sw-menuMain{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:3px}
+.sw-menuTitle{font-size:12.5px;font-weight:650;letter-spacing:.01em}
+.sw-menuDesc{font-size:10.5px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-menuChev{flex:none;font-size:15px;line-height:1;color:var(--dsw-alias-label-secondary)}
+.sw-dangerZone{display:flex;flex-direction:column;gap:6px;margin-top:2px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1)}
+.sw-dangerTitle{font-size:11px;font-weight:600;color:var(--dsw-alias-state-error-primary)}
 .sw-settingsBody{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;min-height:0;overflow-y:auto;flex:1 1 auto}
 .sw-kv{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
 .sw-kv b{color:var(--dsw-alias-label-primary);font-weight:600;font-variant-numeric:tabular-nums}
@@ -1256,6 +1275,16 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
   const copyPath = React.createElement(React.Fragment, null,
     React.createElement('rect', { x: 8.5, y: 8.5, width: 11, height: 11, rx: 2.5 }),
     React.createElement('path', { d: 'M15.5 5.5H6.5A2 2 0 0 0 4.5 7.5v9' }))
+  /** 锁定：挂锁 */
+  const lockPath = React.createElement(React.Fragment, null,
+    React.createElement('path', { d: 'M7.5 10V7.5a4.5 4.5 0 0 1 9 0V10' }),
+    React.createElement('rect', { x: 5, y: 10, width: 14, height: 9.5, rx: 2 }))
+  /** 同步：两段循环箭头 */
+  const syncPath = React.createElement(React.Fragment, null,
+    React.createElement('path', { d: 'M20 12a8 8 0 0 0-13.6-5.6L4 8.5' }),
+    React.createElement('path', { d: 'M4 4.5v4h4' }),
+    React.createElement('path', { d: 'M4 12a8 8 0 0 0 13.6 5.6L20 15.5' }),
+    React.createElement('path', { d: 'M20 19.5v-4h-4' }))
 
   /** 侧栏图标：一张贴着的便签（currentColor，跟随选中态）。 */
   function SidebarIcon({ size = 16 }) {
@@ -2286,8 +2315,8 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     }
 
     const header = React.createElement('div', { className: 'sw-secHead' },
-      React.createElement('span', { className: 'sw-secTitle' }, '数据保护'),
       React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(encrypted) }, encrypted ? '已加密' : '明文'),
+      React.createElement('span', { className: 'sw-hint' }, locked ? '已锁定' : (encrypted ? '已解锁' : '未加密')),
       infoButton(helpOpen, () => setHelpOpen(!helpOpen)))
 
     const help = helpOpen ? React.createElement('div', { className: 'sw-infoBox' },
@@ -2329,12 +2358,6 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
               disabled: busy !== '',
               onClick: lock,
             }, '立即锁定'),
-            React.createElement('button', {
-              type: 'button',
-              className: 'sw-btn' + (disableArmed ? ' sw-btn--danger' : ''),
-              disabled: busy !== '',
-              onClick: disable,
-            }, disableArmed ? '再点一次关闭加密' : '关闭加密'),
             store.rememberPassphrase === true
               ? React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busy !== '', onClick: forget }, '停止记住口令')
               : null),
@@ -2350,6 +2373,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
                 onChange: (event) => setExportPassphrase(event.target.value),
               }),
               React.createElement('button', { type: 'submit', className: 'sw-btn', disabled: busy !== '' }, '导出')),
+            React.createElement('div', { className: 'sw-dangerZone' },
+              React.createElement('div', { className: 'sw-dangerTitle' }, '危险操作'),
+              React.createElement('p', { className: 'sw-hint' }, '关闭加密会写回明文；密文副本保留。'),
+              React.createElement('button', {
+                type: 'button',
+                className: 'sw-btn sw-btn--danger',
+                disabled: busy !== '',
+                onClick: disable,
+              }, disableArmed ? '再点一次关闭加密' : '关闭加密')),
             error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error)))
         : React.createElement('div', { className: 'sw-secBody' },
           React.createElement('p', { className: 'sw-hint' }, '当前是明文 JSON。'),
@@ -2424,6 +2456,7 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const [busy, setBusy] = React.useState('')
     const [error, setError] = React.useState('')
     const [helpOpen, setHelpOpen] = React.useState(false)
+    const [disableArmed, setDisableArmed] = React.useState(false)
 
     React.useEffect(() => {
       setRemote(typeof sync.remote === 'string' ? sync.remote : '')
@@ -2443,8 +2476,15 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     }
 
     if (store === null) return null
-    // 需求：本机没有 git 就不用同步功能，整块不显示（而不是给一个永远点不动的按钮）
-    if (sync.checking === true || sync.available !== true) return null
+    // 没有本机 git：在二级页里给明确说明，不再整块消失
+    if (sync.checking === true) {
+      return React.createElement('div', { className: 'sw-sec' },
+        React.createElement('p', { className: 'sw-hint' }, '正在检测本机 git…'))
+    }
+    if (sync.available !== true) {
+      return React.createElement('div', { className: 'sw-sec' },
+        React.createElement('p', { className: 'sw-secWarn' }, '未检测到 git：安装 Git 后重启 DSH，同步才可用。'))
+    }
 
     const encrypted = store.encrypted === true
     const locked = store.locked === true
@@ -2479,10 +2519,17 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     }
 
     async function disable() {
+      if (busy !== '') return
+      if (disableArmed !== true) {
+        setDisableArmed(true)
+        setTimeout(() => setDisableArmed(false), 4000)
+        return
+      }
       setBusy('disable')
       setError('')
       try {
         await rpc('/sync/config', { enabled: false })
+        setDisableArmed(false)
         await load(true, true)
         notify('已关闭同步', 'ok')
       } catch (err) {
@@ -2545,10 +2592,13 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const lastError = typeof sync.lastError === 'string' ? sync.lastError : ''
     const gitShort = String(sync.gitVersion || '').replace(/^git version\s+/i, '').split(/\s+/)[0] || '已检测到'
     const preset = GIT_HOSTS[host] || GIT_HOSTS.custom
+    const syncStatusText = !enabled
+      ? '未启用'
+      : (sync.lastSyncAt > 0 ? '上次同步 ' + formatTime(sync.lastSyncAt) : '已启用 · 尚未同步')
     return React.createElement('div', { className: 'sw-sec' },
       React.createElement('div', { className: 'sw-secHead' },
-        React.createElement('span', { className: 'sw-secTitle' }, '云同步（git）'),
         React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(enabled) }, enabled ? '已启用' : '未启用'),
+        React.createElement('span', { className: 'sw-hint' }, syncStatusText + (lastError === '' ? '' : ' · 有错误')),
         infoButton(helpOpen, () => setHelpOpen(!helpOpen))),
       React.createElement('p', { className: 'sw-hint' },
         '仓库只放密文；每台设备一个文件。',
@@ -2649,118 +2699,263 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
         error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error),
         React.createElement('div', { className: 'sw-secActions' },
           React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow, onClick: test }, '测试连接'),
-          React.createElement('button', { type: 'button', className: 'sw-btn sw-btn--primary', disabled: busyNow || !encrypted || locked, onClick: save }, '保存并启用'),
-          React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow || !enabled || locked, onClick: runSync }, busy === 'sync' ? '同步中…' : '立即同步'),
-          enabled ? React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow, onClick: disable }, '关闭同步') : null)),
+          React.createElement('button', { type: 'button', className: 'sw-btn sw-btn--primary', disabled: busyNow || !encrypted || locked, onClick: save }, enabled ? '保存' : '保存并启用'),
+          React.createElement('button', { type: 'button', className: 'sw-btn', disabled: busyNow || !enabled || locked, onClick: runSync }, busy === 'sync' ? '同步中…' : '立即同步'))),
+      enabled ? React.createElement('div', { className: 'sw-dangerZone' },
+        React.createElement('div', { className: 'sw-dangerTitle' }, '危险操作'),
+        React.createElement('p', { className: 'sw-hint' }, '关闭后不再自动同步；远端数据与本地便签都会保留。'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'sw-btn sw-btn--danger',
+          disabled: busyNow,
+          onClick: disable,
+        }, disableArmed ? '再点一次关闭同步' : '关闭同步')) : null,
       React.createElement('p', { className: 'sw-hint' },
-        '上次同步：', formatTime(sync.lastSyncAt),
-        ' · 设备 ', last.devices || 0,
-        sync.lastCommit === '' || sync.lastCommit === undefined ? '' : ' · 提交 ' + String(sync.lastCommit).slice(0, 7)),
-      lastError === '' ? null : React.createElement('p', { className: 'sw-secWarn' }, '上次错误：' + lastError))
+        '设备 ', last.devices || 0,
+        sync.lastCommit === '' || sync.lastCommit === undefined ? '' : ' · 提交 ' + String(sync.lastCommit).slice(0, 7),
+        lastError === '' ? '' : ' · 上次错误：' + lastError))
   }
 
   function SettingsPanel() {
     const wall = useWall()
     const store = wall.store
     const pending = wall.importPending
+    const sync = store !== null && store.sync !== null && typeof store.sync === 'object' ? store.sync : {}
     const fileRef = React.useRef(null)
-    const close = () => setState({ settingsOpen: false, importPending: null, importArmed: false })
+    const bodyRef = React.useRef(null)
+    const [page, setPage] = React.useState('root')
+    const [quickBusy, setQuickBusy] = React.useState('')
+
+    const encrypted = store !== null && store.encrypted === true
+    const locked = store !== null && store.locked === true
+    const close = () => setState({ settingsOpen: false, importPending: null, importArmed: false, importPassphrase: '' })
+
+    React.useEffect(() => {
+      if (bodyRef.current !== null) bodyRef.current.scrollTop = 0
+    }, [page])
+
+    // 详情页 Esc 先回根菜单；根菜单的 Esc 交给外层关闭面板
+    React.useEffect(() => {
+      if (page === 'root') return undefined
+      const onKey = (event) => {
+        if (event.key !== 'Escape') return
+        event.stopPropagation()
+        setPage('root')
+      }
+      window.addEventListener('keydown', onKey, true)
+      return () => window.removeEventListener('keydown', onKey, true)
+    }, [page])
+
+    async function quickLock() {
+      if (quickBusy !== '' || !encrypted || locked) return
+      setQuickBusy('lock')
+      try {
+        await rpc('/lock', {})
+        await load(true, true)
+        notify('已锁定', 'ok')
+        close()
+      } catch (error) {
+        notify('锁定失败：' + String(error?.message || error), 'error')
+      } finally {
+        setQuickBusy('')
+      }
+    }
+
+    async function quickSync() {
+      if (quickBusy !== '' || sync.enabled !== true || sync.available !== true || locked) return
+      setQuickBusy('sync')
+      try {
+        const result = await rpc('/sync/now', {})
+        await load(true, true)
+        const last = result.last !== null && typeof result.last === 'object' ? result.last : {}
+        notify(`同步完成：新增 ${last.added || 0} / 更新 ${last.updated || 0} / 冲突 ${last.conflicts || 0}`, 'ok')
+      } catch (error) {
+        notify('同步失败：' + String(error?.message || error), 'error')
+      } finally {
+        setQuickBusy('')
+      }
+    }
+
+    function quickButton(path, label, onClick, disabled) {
+      return React.createElement('button', {
+        type: 'button',
+        className: 'sw-quickBtn',
+        title: label,
+        'aria-label': label,
+        disabled: disabled === true,
+        onClick,
+      }, React.createElement(Icon, { size: 13 }, path))
+    }
+
+    function menuRow(key, glyph, title, desc) {
+      return React.createElement('button', {
+        type: 'button',
+        className: 'sw-menuRow',
+        onClick: () => setPage(key),
+      },
+        React.createElement('span', { className: 'sw-menuIcon' }, glyph),
+        React.createElement('span', { className: 'sw-menuMain' },
+          React.createElement('span', { className: 'sw-menuTitle' }, title),
+          React.createElement('span', { className: 'sw-menuDesc' }, desc)),
+        React.createElement('span', { className: 'sw-menuChev' }, '>'))
+    }
+
+    function rootPage() {
+      if (store === null) return null
+      const files = store.files !== null && typeof store.files === 'object' ? store.files : {}
+      const plain = files.plain !== null && typeof files.plain === 'object' ? files.plain : {}
+      const lastSyncAt = typeof sync.lastSyncAt === 'number' ? sync.lastSyncAt : 0
+      const lastError = typeof sync.lastError === 'string' ? sync.lastError : ''
+      const plainDesc = plain.exists === true ? ' · 明文副本 ' + formatBytes(plain.bytes) : ''
+      const securityDesc = (locked ? '已锁定' : encrypted ? '已加密 · 已解锁' : '明文') + plainDesc
+      const syncDesc = sync.available !== true
+        ? (sync.enabled === true ? '同步不可用 · 未检测到 git' : '未检测到 git')
+        : sync.enabled !== true
+          ? '未启用'
+          : lastSyncAt > 0
+            ? '上次同步 ' + formatTime(lastSyncAt) + (lastError === '' ? '' : ' · 有错误')
+            : '已启用 · 尚未同步' + (lastError === '' ? '' : ' · 有错误')
+      const syncBadge = sync.available !== true
+        ? (sync.enabled === true ? '同步不可用' : '同步未启用')
+        : sync.enabled !== true
+          ? '同步未启用'
+          : lastError !== ''
+            ? '同步有错误'
+            : '同步已启用'
+      return React.createElement(React.Fragment, null,
+        React.createElement('div', { className: 'sw-kv' },
+          '正文 ', React.createElement('b', null, wall.notes.length),
+          ' 张 · 回收站 ', React.createElement('b', null, wall.trashTotal),
+          ' 张 · 数据 ', React.createElement('b', null, formatBytes(store.bytes))),
+        React.createElement('div', { className: 'sw-statusRow' },
+          React.createElement('span', { className: 'sw-secBadge', 'data-encrypted': String(encrypted) }, locked ? '已锁定' : encrypted ? '已加密' : '明文'),
+          React.createElement('span', {
+            className: 'sw-secBadge',
+            'data-encrypted': String(sync.available === true && sync.enabled === true && lastError === ''),
+          }, syncBadge)),
+        React.createElement('div', { className: 'sw-menu' },
+          menuRow('general', '通', '通用', `版本 v${store.version} · 数据 ${formatBytes(store.bytes)}`),
+          menuRow('security', '锁', '加密', securityDesc),
+          menuRow('sync', '云', '云同步（git）', syncDesc)),
+        React.createElement('p', { className: 'sw-hint' }, '点整行进入二级页；导出 / 导入 / 锁定 / 同步在标题栏。'))
+    }
+
+    function generalPage() {
+      if (store === null) return null
+      const backupDir = typeof store.backupDir === 'string' ? store.backupDir : ''
+      return React.createElement(React.Fragment, null,
+        React.createElement('div', { className: 'sw-kv' },
+          '版本 ', React.createElement('b', null, 'v' + store.version),
+          ' · 正文 ', React.createElement('b', null, wall.notes.length),
+          ' · 回收站 ', React.createElement('b', null, wall.trashTotal),
+          ' · 数据 ', React.createElement('b', null, formatBytes(store.bytes))),
+        React.createElement('div', { className: 'sw-pathRow' },
+          React.createElement('code', {
+            className: 'sw-pathCode',
+            title: store.path,
+          }, shortPath(store.path)),
+          React.createElement('button', {
+            type: 'button',
+            className: 'sw-miniBtn sw-miniBtn--icon',
+            'aria-label': '复制存储路径',
+            title: '复制完整路径',
+            onClick: () => copyStorePath(store.path),
+          }, React.createElement(Icon, { size: 11 }, copyPath))),
+        React.createElement('p', { className: 'sw-hint' }, '换位置：插件配置 storePath（改完重启 DSH）。'),
+        React.createElement('p', { className: 'sw-hint' },
+          '当前生效：', React.createElement('b', null, store.mode === 'vault' ? '密文' : '明文'),
+          backupDir === '' ? '' : ' · 自动备份：' + shortPath(backupDir) + '（7 天 / 5 份）'))
+    }
+
+    const title = page === 'root' ? '便签墙' : page === 'general' ? '通用' : page === 'security' ? '加密' : '云同步'
+    const settingsVersion = store === null ? '—' : store.version
+    const head = React.createElement('div', { className: 'sw-settingsHead' },
+      page === 'root' ? null : React.createElement('button', {
+        type: 'button',
+        className: 'sw-backBtn',
+        'aria-label': '返回',
+        title: '返回',
+        onClick: () => setPage('root'),
+      }, '<'),
+      React.createElement('span', { className: 'sw-settingsTitle' }, title),
+      page === 'root' ? React.createElement('span', { className: 'sw-settingsVersion' }, 'v' + settingsVersion) : null,
+      React.createElement('div', { className: 'sw-spacer' }),
+      page === 'root' ? React.createElement('div', { className: 'sw-quickBar' },
+        quickButton(downloadPath, '导出备份', exportBackup, store === null || locked || quickBusy !== ''),
+        quickButton(uploadPath, '导入备份', () => { if (fileRef.current !== null) fileRef.current.click() }, store === null || locked || quickBusy !== ''),
+        quickButton(lockPath, '立即锁定', quickLock, !encrypted || locked || quickBusy !== ''),
+        quickButton(syncPath, quickBusy === 'sync' ? '同步中…' : '立即同步', quickSync, sync.enabled !== true || sync.available !== true || locked || quickBusy !== '' || sync.syncing === true)) : null,
+      React.createElement('button', {
+        type: 'button',
+        className: 'sw-iconBtn',
+        'aria-label': '关闭设置',
+        title: '关闭',
+        onClick: close,
+      }, React.createElement(Icon, { size: 13 }, closePath)))
+
+    const fileInput = React.createElement('input', {
+      ref: fileRef,
+      type: 'file',
+      accept: '.json,application/json',
+      style: { display: 'none' },
+      onChange: (event) => {
+        const file = event.target.files !== null && event.target.files.length > 0 ? event.target.files[0] : null
+        event.target.value = ''
+        setPage('root')
+        pickImport(file)
+      },
+    })
+
+    const importBox = pending === null ? null : React.createElement('div', { className: 'sw-importBox' },
+      React.createElement('div', { className: 'sw-importTitle' },
+        '已选 ', React.createElement('b', null, pending.fileName),
+        pending.encrypted === true ? '（加密备份，需要口令）' : '（' + pending.count + ' 张）'),
+      pending.encrypted === true ? React.createElement('input', {
+        className: 'sw-input',
+        type: 'password',
+        value: wall.importPassphrase,
+        placeholder: '备份口令',
+        'aria-label': '备份口令',
+        onChange: (event) => setState({ importPassphrase: event.target.value }),
+      }) : null,
+      React.createElement('div', { className: 'sw-importActions' },
+        React.createElement('button', {
+          type: 'button',
+          className: 'sw-miniBtn',
+          title: '把文件里的便签加到墙上，现有的不动',
+          onClick: () => applyImport('merge'),
+        }, '合并进来'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'sw-miniBtn sw-miniBtn--danger',
+          title: '用文件里的内容替换整面墙（含回收站）',
+          onClick: () => applyImport('replace'),
+        }, wall.importArmed ? '确认覆盖现有' : '覆盖现有'),
+        React.createElement('button', {
+          type: 'button',
+          className: 'sw-miniBtn',
+          onClick: () => setState({ importPending: null, importArmed: false, importPassphrase: '' }),
+        }, '取消')))
+
+    const pageBody = page === 'general'
+      ? generalPage()
+      : page === 'security'
+        ? React.createElement(SecuritySection, null)
+        : page === 'sync'
+          ? React.createElement(SyncSection, null)
+          : rootPage()
 
     return React.createElement('div', {
       className: 'sw-settings',
       role: 'dialog',
       'aria-label': '便签墙设置',
     },
-      React.createElement('div', { className: 'sw-settingsHead' },
-        React.createElement('span', { className: 'sw-settingsTitle' }, '便签墙'),
-        React.createElement('span', { className: 'sw-settingsVersion' }, 'v' + (store === null ? '—' : store.version)),
-        React.createElement('div', { className: 'sw-spacer' }),
-        React.createElement('button', {
-          type: 'button',
-          className: 'sw-iconBtn',
-          'aria-label': '关闭设置',
-          title: '关闭',
-          onClick: close,
-        }, React.createElement(Icon, { size: 13 }, closePath))),
-      React.createElement('div', { className: 'sw-settingsBody' },
-        React.createElement('div', { className: 'sw-kv' },
-          '正文 ', React.createElement('b', null, wall.notes.length),
-          ' 张 · 回收站 ', React.createElement('b', null, wall.trashTotal),
-          ' 张 · 数据 ', React.createElement('b', null, store === null ? '—' : formatBytes(store.bytes))),
-        React.createElement('div', { className: 'sw-pathRow' },
-          React.createElement('code', {
-            className: 'sw-pathCode',
-            title: store === null ? '' : store.path,
-          }, store === null ? '—' : shortPath(store.path)),
-          React.createElement('button', {
-            type: 'button',
-            className: 'sw-miniBtn sw-miniBtn--icon',
-            'aria-label': '复制存储路径',
-            title: '复制完整路径',
-            onClick: () => copyStorePath(store === null ? '' : store.path),
-          }, React.createElement(Icon, { size: 11 }, copyPath))),
-        React.createElement('p', { className: 'sw-hint' },
-          '换位置：插件配置 storePath（改完重启 DSH）。'),
-        store === null || typeof store.backupDir !== 'string' ? null : React.createElement('p', { className: 'sw-hint' },
-          '自动备份：', React.createElement('code', { className: 'sw-pathCode', title: store.backupDir }, shortPath(store.backupDir)),
-          '（7 天 / 5 份）'),
-        React.createElement('div', { className: 'sw-settingsActions' },
-          React.createElement('button', {
-            type: 'button',
-            className: 'sw-btn',
-            title: '把墙上 + 回收站的全部便签存成一个 JSON 文件',
-            onClick: exportBackup,
-          }, React.createElement(Icon, { size: 12 }, downloadPath), '导出备份'),
-          React.createElement('label', {
-            className: 'sw-btn sw-fileBtn',
-            title: '从备份 JSON 恢复（可合并，也可以整体覆盖）',
-          },
-            React.createElement(Icon, { size: 12 }, uploadPath), '导入备份',
-            React.createElement('input', {
-              ref: fileRef,
-              type: 'file',
-              accept: '.json,application/json',
-              style: { display: 'none' },
-              onChange: (event) => {
-                const file = event.target.files !== null && event.target.files.length > 0 ? event.target.files[0] : null
-                event.target.value = ''
-                pickImport(file)
-              },
-            }))),
-        pending === null ? null : React.createElement('div', { className: 'sw-importBox' },
-          React.createElement('div', { className: 'sw-importTitle' },
-            '已选 ', React.createElement('b', null, pending.fileName),
-            pending.encrypted === true ? '（加密备份，需要口令）' : '（' + pending.count + ' 张）'),
-          pending.encrypted === true ? React.createElement('input', {
-            className: 'sw-input',
-            type: 'password',
-            value: wall.importPassphrase,
-            placeholder: '备份口令',
-            'aria-label': '备份口令',
-            onChange: (event) => setState({ importPassphrase: event.target.value }),
-          }) : null,
-          React.createElement('div', { className: 'sw-importActions' },
-            React.createElement('button', {
-              type: 'button',
-              className: 'sw-miniBtn',
-              title: '把文件里的便签加到墙上，现有的不动',
-              onClick: () => applyImport('merge'),
-            }, '合并进来'),
-            React.createElement('button', {
-              type: 'button',
-              className: 'sw-miniBtn sw-miniBtn--danger',
-              title: '用文件里的内容替换整面墙（含回收站）',
-              onClick: () => applyImport('replace'),
-            }, wall.importArmed ? '确认覆盖现有' : '覆盖现有'),
-            React.createElement('button', {
-              type: 'button',
-              className: 'sw-miniBtn',
-              onClick: () => setState({ importPending: null, importArmed: false, importPassphrase: '' }),
-            }, '取消'))),
-        React.createElement(SecuritySection, null),
-        React.createElement(SyncSection, null)))
+      head,
+      fileInput,
+      React.createElement('div', { className: 'sw-settingsBody', ref: bodyRef },
+        importBox,
+        pageBody))
   }
-
   // -------------------------------------------------------------------------
   // 主面板
   // -------------------------------------------------------------------------

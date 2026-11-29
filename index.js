@@ -20,7 +20,7 @@ import { createGit } from './lib/git.js'
 import { mergeNotes } from './lib/merge.js'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.11.0'
+const PACKAGE_VERSION = '1.12.0'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
