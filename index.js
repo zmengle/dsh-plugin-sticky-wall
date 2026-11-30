@@ -20,7 +20,7 @@ import { createGit } from './lib/git.js'
 import { mergeNotes } from './lib/merge.js'
 
 /** 版本号：跟着 package.json 走，展示在面板的「设置」里（手工同步，改版本时别忘了这里）。 */
-const PACKAGE_VERSION = '1.12.0'
+const PACKAGE_VERSION = '1.12.1'
 
 /** Cordis 插件名 —— 与 package.json 的 name、cordis.patch.yml 的行 name 保持一致。 */
 export const name = 'dsh-plugin-sticky-wall'
@@ -423,6 +423,8 @@ export function apply(ctx, config) {
     }
     locked = false
     lockReason = ''
+    autoUnlockError = ''
+    cancelAutoUnlock()
     sweepTrash()
     return { notes }
   }
@@ -437,6 +439,8 @@ export function apply(ctx, config) {
     notes = []
     locked = true
     lockReason = '便签数据已加密：请输入口令解锁'
+    autoUnlockError = ''
+    cancelAutoUnlock()
     return true
   }
 
@@ -735,22 +739,81 @@ export function apply(ctx, config) {
     return git.test({ remote, userName, token })
   }
 
-  // 启动时如果有「记住的口令」，异步自动解锁（不阻塞 apply）
-  if (locked) {
-    void (async () => {
-      if (storage.getConfig().rememberPassphrase !== true) return
-      const service = credentialsService()
-      if (service === undefined || service === null || typeof service.resolve !== 'function') return
-      try {
-        const found = await service.resolve(PASSPHRASE_REF)
-        const pass = typeof found?.value === 'string' ? found.value : ''
-        if (pass === '') return
-        unlockWith(pass)
-        console.log('[dsh-plugin-sticky-wall] 已用记住的口令自动解锁')
-      } catch (error) {
-        console.error('[dsh-plugin-sticky-wall] 自动解锁失败：', error?.message || String(error))
+  // 启动时如果有「记住的口令」，异步自动解锁（不阻塞 apply）。
+  // 注意：apply 执行时 credentials 服务可能还没挂好，ctx.get 会返回 undefined；
+  // 所以这里不能只试一次，要等服务可用 + 短重试，否则用户每次重启都会看到解锁卡。
+  let autoUnlockError = ''
+  let autoUnlockTimer = null
+  let autoUnlockAttempts = 0
+
+  function scheduleAutoUnlock(delay) {
+    if (autoUnlockTimer !== null) return
+    autoUnlockTimer = setTimeout(() => {
+      autoUnlockTimer = null
+      void tryAutoUnlock()
+    }, delay === undefined ? 0 : delay)
+    if (typeof autoUnlockTimer.unref === 'function') autoUnlockTimer.unref()
+  }
+
+  function cancelAutoUnlock() {
+    if (autoUnlockTimer !== null) {
+      clearTimeout(autoUnlockTimer)
+      autoUnlockTimer = null
+    }
+    autoUnlockAttempts = 0
+  }
+
+  /** 锁定期间客户端轮询时顺手再踢一次：凭据服务晚到也能尽快解锁。 */
+  function maybeKickAutoUnlock() {
+    if (locked !== true) return
+    if (storage.getConfig().rememberPassphrase !== true) return
+    if (autoUnlockError !== '') return
+    if (autoUnlockTimer !== null) return
+    scheduleAutoUnlock(0)
+  }
+
+  async function tryAutoUnlock() {
+    if (locked !== true) return
+    if (storage.getConfig().rememberPassphrase !== true) return
+    const service = credentialsService()
+    if (service === undefined || service === null || typeof service.resolve !== 'function') {
+      // 服务可能在上电后几百毫秒才注册；最多等 10 秒，避免无限定时器
+      if (autoUnlockAttempts < 20) {
+        autoUnlockAttempts += 1
+        scheduleAutoUnlock(500)
+      } else {
+        autoUnlockError = '宿主凭据服务没有就绪'
       }
-    })()
+      return
+    }
+    try {
+      const found = await service.resolve(PASSPHRASE_REF)
+      let pass = typeof found?.value === 'string' ? found.value : ''
+      // 有些凭据实现会把 YAML 的引号一起带出来，兜底去掉一层
+      if (pass.length >= 2 && ((pass.startsWith('"') && pass.endsWith('"')) || (pass.startsWith("'") && pass.endsWith("'")))) {
+        pass = pass.slice(1, -1)
+      }
+      if (pass === '') {
+        autoUnlockError = '凭据里没有口令'
+        return
+      }
+      unlockWith(pass)
+      autoUnlockError = ''
+      console.log('[dsh-plugin-sticky-wall] 已用记住的口令自动解锁')
+    } catch (error) {
+      autoUnlockError = error?.message || String(error)
+      console.error('[dsh-plugin-sticky-wall] 自动解锁失败：', autoUnlockError)
+    }
+  }
+
+  if (locked) {
+    scheduleAutoUnlock(0)
+    // 可选依赖注入：credentials 服务晚到时再触发一次
+    if (typeof ctx.inject === 'function') {
+      try {
+        ctx.inject(['credentials'], () => scheduleAutoUnlock(0))
+      } catch { /* 宿主不支持可选注入就算了，setTimeout 重试兜底 */ }
+    }
   }
 
   // ---- 变更入口（HTTP 与工具共用同一套语义） ----
@@ -884,6 +947,7 @@ export function apply(ctx, config) {
         deviceId: info.deviceId,
         locked,
         lockReason,
+        autoUnlockError,
         encrypted: info.mode === 'vault',
         rememberPassphrase: info.rememberPassphrase,
         credentialsAvailable: credentialsService() !== undefined && credentialsService() !== null,
@@ -999,11 +1063,12 @@ export function apply(ctx, config) {
           return
         }
         if (req.method === 'GET' && (action === '/snapshot' || action === '/')) {
+          maybeKickAutoUnlock()
           sendJson(res, 200, Object.assign({ ok: true }, snapshotBody(withTrash)))
           return
         }
         // 加密锁定：除快照和「解锁」外一律拒绝，绝不让低版本把密文当空墙覆盖掉
-        if (locked && !(req.method === 'POST' && action === '/unlock')) {
+        if (locked && !(req.method === 'POST' && (action === '/unlock' || action === '/unlock/remembered'))) {
           sendJson(res, 423, { ok: false, locked: true, error: lockReason })
           return
         }
@@ -1057,6 +1122,18 @@ export function apply(ctx, config) {
             const wrong = error?.code === 'E_BAD_PASSPHRASE'
             sendJson(res, wrong ? 401 : 400, { ok: false, error: wrong ? '口令不对（或文件已损坏）' : (error?.message || String(error)) })
           }
+          return
+        }
+
+        if (action === '/unlock/remembered') {
+          if (storage.getConfig().rememberPassphrase !== true) {
+            sendJson(res, 400, { ok: false, error: '没有记住的口令（先在加密设置里勾选记住）' })
+            return
+          }
+          autoUnlockError = ''
+          autoUnlockAttempts = 0
+          scheduleAutoUnlock(0)
+          sendJson(res, 200, { ok: true, pending: true })
           return
         }
 

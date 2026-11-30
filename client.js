@@ -2126,6 +2126,12 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
     const [busy, setBusy] = React.useState(false)
     const [error, setError] = React.useState('')
 
+    // 锁定期间缩短轮询：如果宿主用「记住的口令」自动解锁了，不用等 6 秒才看到便签
+    React.useEffect(() => {
+      const timer = setInterval(() => { load(true, false) }, 1500)
+      return () => clearInterval(timer)
+    }, [])
+
     async function submit(event) {
       event.preventDefault()
       if (busy) return
@@ -2140,6 +2146,22 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
         setPassphrase('')
         await load(true, true)
         notify('已解锁', 'ok')
+      } catch (err) {
+        setError(String(err?.message || err))
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    async function retryRemembered() {
+      if (busy) return
+      setBusy(true)
+      setError('')
+      try {
+        await rpc('/unlock/remembered', {})
+        notify('正在用记住的口令解锁…', 'ok')
+        // 宿主那边是异步解密；稍等一下再刷新，轮询也会兜底
+        setTimeout(() => { load(true, false) }, 400)
       } catch (err) {
         setError(String(err?.message || err))
       } finally {
@@ -2173,11 +2195,23 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-sticky-wall', factory: (require) 
           }),
           '记住口令（仅本机；凭据文件本身是明文）') : null,
         error === '' ? null : React.createElement('div', { className: 'sw-secError' }, error),
+        wall.store !== null && typeof wall.store.autoUnlockError === 'string' && wall.store.autoUnlockError !== ''
+          ? React.createElement('div', { className: 'sw-secError' }, '记住的口令没能自动解锁：' + wall.store.autoUnlockError)
+          : null,
         React.createElement('button', {
           type: 'submit',
           className: 'sw-btn sw-btn--primary',
           disabled: busy,
         }, busy ? '解锁中…' : '解锁'),
+        wall.store !== null && wall.store.rememberPassphrase === true
+          ? React.createElement('button', {
+            type: 'button',
+            className: 'sw-btn',
+            disabled: busy,
+            title: '用 DSH 凭据里记住的口令再试一次',
+            onClick: retryRemembered,
+          }, '用记住的口令解锁')
+          : null,
         React.createElement('div', { className: 'sw-lockedPath' }, shortPath(wall.store === null ? '' : wall.store.path)),
         React.createElement('div', { className: 'sw-lockedHint' }, '口令丢了就解不开；当前文件没有被改动。')))
   }

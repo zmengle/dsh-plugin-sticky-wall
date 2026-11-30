@@ -472,6 +472,30 @@ await test('记住口令：重启后自动解锁', async () => {
   assert.equal(snapshot.json.notes.length, count)
 })
 
+await test('记住口令：凭据服务晚到时也会重试自动解锁', async () => {
+  const credentials = makeCredentials()
+  const first = await boot('remember-retry', credentials)
+  const count = (await call(first.routes, 'GET', '/api/dsh-sticky-wall/snapshot')).json.notes.length
+  await call(first.routes, 'POST', '/api/dsh-sticky-wall/security/enable', {
+    passphrase: PASS,
+    keepPlain: false,
+    remember: true,
+  })
+
+  // 模拟宿主启动时 credentials 还没挂上：前几次 get 返回 undefined，200ms 后才可用
+  let ready = false
+  const { ctx, routes } = makeContext(undefined)
+  const fallbackGet = ctx.get
+  ctx.get = (key) => (key === 'credentials' ? (ready ? credentials : undefined) : fallbackGet(key))
+  plugin.apply(ctx, { storePath: first.storePath })
+  setTimeout(() => { ready = true }, 200)
+  await new Promise((resolve) => setTimeout(resolve, 1600))
+
+  const snapshot = await call(routes, 'GET', '/api/dsh-sticky-wall/snapshot')
+  assert.equal(snapshot.json.store.locked, false, '应通过重试自动解锁')
+  assert.equal(snapshot.json.notes.length, count)
+})
+
 // ---------------------------------------------------------------------------
 // merge（纯函数；本机沙箱不让 spawn git，git 流程靠宿主实测）
 // ---------------------------------------------------------------------------
